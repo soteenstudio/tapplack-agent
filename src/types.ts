@@ -29,7 +29,15 @@ export type RoleId = string;
 
 export type AgentMode = 'single' | 'multi';
 
-export type ToolName = 'read_file' | 'write_file' | 'list_dir' | 'run_command';
+export type ToolName =
+  | 'read_file'
+  | 'write_file'
+  | 'delete_file'
+  | 'rename_file'
+  | 'list_dir'
+  | 'run_command'
+  | 'web_search'
+  | 'web_fetch';
 
 /**
  * How an agent receives skills.

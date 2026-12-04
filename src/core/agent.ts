@@ -41,6 +41,9 @@ export interface AgentInvocation {
   signal?: AbortSignal;
   /** Hard ceiling on total tokens for this invocation. */
   tokenBudget?: number;
+  /** Side-effect actions already applied by the operator (across invocations).
+   *  The agent must not repeat them; they are also used to skip re-execution. */
+  appliedActions?: { tool: string; args: Record<string, unknown> }[];
 }
 
 export interface ToolTrace {
@@ -70,6 +73,8 @@ export interface AgentRunRecord {
   output: string;
   /** Set when the agent stopped on a side-effect action awaiting human apply. */
   pendingApproval: PendingApproval | null;
+  /** Side-effect actions applied during this invocation (in order). */
+  appliedActions: { tool: string; args: Record<string, unknown> }[];
 }
 
 export interface AgentDeps {
@@ -96,6 +101,9 @@ export class Agent {
   private readonly skillsUsed = new Set<string>();
   private readonly autoApply: boolean;
   private pendingApproval: PendingApproval | null = null;
+  /** Side-effect actions already applied (carried from a previous invocation or applied earlier in this one). */
+  private appliedActions: { tool: string; args: Record<string, unknown> }[] = [];
+  private appliedSignatures = new Set<string>();
 
   constructor(role: RoleConfig, deps: AgentDeps) {
     this.role = role;
@@ -127,7 +135,7 @@ export class Agent {
     const toolTrace: ToolTrace[] = [];
 
     const messages: ConversationMessage[] = [
-      userText(this.buildUserMessage(input.brief, input.context)),
+      userText(this.buildUserMessage(input.brief, input.context, input.appliedActions)),
     ];
 
     const tokenBudget = input.tokenBudget ?? 120_000;
@@ -143,6 +151,13 @@ export class Agent {
     const onAbort = (): void => controller.abort();
     parentSignal?.addEventListener('abort', onAbort, { once: true });
     this.pendingApproval = null;
+    this.appliedActions = [];
+    this.appliedSignatures.clear();
+    for (const action of input.appliedActions ?? []) {
+      const sig = signature(action.tool, action.args);
+      this.appliedSignatures.add(sig);
+      this.appliedActions.push(action);
+    }
 
     try {
       while (toolRounds <= this.deps.runtime.maxToolRounds) {
@@ -238,6 +253,7 @@ export class Agent {
       skills: [...this.skillsUsed],
       output: text.trim(),
       pendingApproval: this.pendingApproval,
+      appliedActions: [...this.appliedActions],
     };
 
     this.logger.success(
@@ -375,9 +391,25 @@ export class Agent {
         continue;
       }
 
+      const isSideEffecting = call.name === 'write_file' || call.name === 'run_command';
+      const sig = signature(call.name, call.arguments);
+
+      // Never re-execute the same side-effecting action within one invocation:
+      // a model that loops on the same write would otherwise burn tool rounds and,
+      // across invocations, could trigger an endless apply → repeat → apply cycle.
+      if (isSideEffecting && this.appliedSignatures.has(sig)) {
+        trace.push({ name: call.name, ok: true, args: call.arguments, resultPreview: 'already applied' });
+        blocks.push({
+          type: 'tool_result',
+          toolUseId: call.id,
+          name: call.name,
+          content: `Already applied earlier in this invocation: ${call.name}. No change needed.`,
+        });
+        continue;
+      }
+
       // Side-effecting actions (file writes, shell commands) require a human
       // to apply them first unless the operator enabled auto-apply on the agent.
-      const isSideEffecting = call.name === 'write_file' || call.name === 'run_command';
       if (isSideEffecting && !this.autoApply) {
         const message = `Action "${call.name}" was blocked: this agent has autoApply disabled. Re-enable it with agents.<id>.autoApply (or /skills mode <agent> auto) to let the agent apply this action itself.`;
         this.pendingApproval = {
@@ -399,6 +431,11 @@ export class Agent {
 
       const result = await executeTool(tool, call.id, call.arguments, ctx);
       const content = clamp(result.content, MAX_TOOL_RESULT_CHARS);
+
+      if (isSideEffecting && result.ok && !this.appliedSignatures.has(sig)) {
+        this.appliedSignatures.add(sig);
+        this.appliedActions.push({ tool: call.name, args: call.arguments });
+      }
 
       trace.push({
         name: result.name,
@@ -457,14 +494,26 @@ export class Agent {
       this.tools.length > 0
         ? `\n\n# TOOLS AVAILABLE TO YOU\n${this.tools
             .map((t) => `- ${t.definition.name}: ${t.definition.description.split('.')[0]}.`)
-            .join('\n')}\nUse tools to inspect reality before asserting it. Paths are workspace-relative.`
+            .join('\n')}\nUse tools to inspect reality before asserting it. Paths are workspace-relative. IMPORTANT: This project has "type": "module" in package.json, so all .js files are ES modules. Use import/export syntax, NOT require(). If you need CommonJS, rename the file to .cjs. Before running any file with node, ALWAYS verify it exists first using read_file or list_dir. Always include the full file extension (e.g. node add.js, NOT node add). Check workspace contents before executing commands. If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using web_search and then web_fetch to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code. After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.`
         : '\n\n# TOOLS AVAILABLE TO YOU\nNone. You reason and write only; you cannot read files or run commands.';
 
     return composeSystemPrompt(`${rolePrompt}${this.skillSection}${toolNote}`, companyContext);
   }
 
-  private buildUserMessage(brief: string, context?: string): string {
+  private buildUserMessage(
+    brief: string,
+    context?: string,
+    appliedActions?: { tool: string; args: Record<string, unknown> }[],
+  ): string {
     const parts: string[] = [`## BRIEF\n${brief.trim()}`];
+    if (appliedActions && appliedActions.length > 0) {
+      parts.push(
+        '## ACTIONS ALREADY APPLIED\nThe operator already applied these side-effect actions. Do not repeat them: work from the current workspace state and only handle what remains.\n' +
+          appliedActions
+            .map((a) => `- ${a.tool}: ${JSON.stringify(a.args).slice(0, 200)}`)
+            .join('\n'),
+      );
+    }
     if (context && context.trim().length > 0) {
       parts.push(`## CONTEXT FROM PREVIOUS AGENTS\n${clamp(context, MAX_CONTEXT_CHARS)}`);
     }
@@ -522,6 +571,26 @@ function createUseSkillTool(
       };
     },
   };
+}
+
+/** Recursively sort object keys so equivalent arguments produce identical JSON. */
+export function normalizeArgs(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalizeArgs);
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = normalizeArgs((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/** Stable signature for a tool call: name + canonical arguments. */
+function signature(tool: string, args: Record<string, unknown>): string {
+  return `${tool}::${JSON.stringify(normalizeArgs(args))}`;
 }
 
 /** Trim to a char budget, keeping head and tail (middle detail is usually least critical). */

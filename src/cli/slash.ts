@@ -17,20 +17,92 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   {
     command: '/config',
     description: 'open the interactive agent/skill editor',
-    subcommands: ['show', 'get', 'set', 'menu', 'skill', 'edit', 'init', 'path'],
+    subcommands: ['show', 'get', 'set', 'menu', 'skill', 'key', 'edit', 'init', 'path'],
   },
   {
     command: '/skills',
     description: 'list skills and bind them to agents',
     subcommands: ['list', 'show', 'attach', 'detach', 'mode', 'add', 'remove', 'help'],
   },
-  { command: '/apply', description: 'apply the pending human-gate action manually' },
+  { command: '/apply', description: 'apply or manage the pending human-gate action', subcommands: ['status', 'cancel', 'help'] },
+  {
+    command: '/history',
+    description: 'show task outcomes (success/failed/pending + reasons)',
+    subcommands: ['clear'],
+  },
   { command: '/force', description: 'bypass the intent gate and run a task' },
   { command: '/exit', description: 'quit' },
   { command: '/quit', description: 'quit' },
 ];
 
 export const SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((entry) => entry.command);
+
+/**
+ * Tokenize a slash-command tail while preserving quoted values.
+ *
+ * Supports single/double quotes and backslash escaping without invoking a
+ * shell, so spaces in skill instructions, descriptions and config values stay
+ * inside one argument.
+ */
+export function tokenizeCommandLine(input: string): string[] {
+  const tokens: string[] = [];
+  let token = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let started = false;
+
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index] ?? '';
+
+    if (escaped) {
+      token += char;
+      escaped = false;
+      started = true;
+      continue;
+    }
+
+    if (char === '\\' && input[index + 1] !== undefined) {
+      const next = input[index + 1] ?? '';
+      if (next === '\\' || next === '"' || next === "'" || /\s/.test(next)) {
+        escaped = true;
+        continue;
+      }
+      token += char;
+      started = true;
+      continue;
+    }
+
+    if (quote) {
+      if (char === quote) quote = null;
+      else token += char;
+      started = true;
+      continue;
+    }
+
+    if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+      continue;
+    }
+
+    if (/\s/.test(char)) {
+      if (started) {
+        tokens.push(token);
+        token = '';
+        started = false;
+      }
+      continue;
+    }
+
+    token += char;
+    started = true;
+  }
+
+  if (escaped) token += '\\';
+  if (quote) throw new Error(`Unclosed ${quote === '"' ? 'double' : 'single'} quote in command.`);
+  if (started) tokens.push(token);
+  return tokens;
+}
 
 /**
  * Readline completer. Returns full-line replacements, which is what Node's

@@ -27,7 +27,7 @@ import {
   loadSkillFromPath,
   parseSkillDocument,
 } from '../src/skills/index.js';
-import { completeSlash, nearestSlashCommand } from '../src/cli/slash.js';
+import { completeSlash, nearestSlashCommand, tokenizeCommandLine } from '../src/cli/slash.js';
 import { renderCodeBlock, renderDiff, summarizeAction } from '../src/cli/code.js';
 import type { CompanyConfig, FileChange, RoleConfig, ToolContext } from '../src/types.js';
 
@@ -494,6 +494,8 @@ async function main(): Promise<void> {
   check('/sk completes to /skills', rootHits.includes('/skills') && rootLine === '/sk', rootHits.join(','));
   const [subHits] = completeSlash('/skills att');
   check('/skills att completes attach', subHits.includes('/skills attach'), subHits.join(','));
+  const [applySubs] = completeSlash('/apply ');
+  check('/apply exposes status, cancel and help', ['status', 'cancel', 'help'].every((sub) => applySubs.includes(`/apply ${sub}`)), applySubs.join(','));
   const [allSubs] = completeSlash('/config ');
   check(
     '/config space lists subcommands',
@@ -503,6 +505,21 @@ async function main(): Promise<void> {
   check('misspelled /skils suggests /skills', nearestSlashCommand('/skils') === '/skills');
   check('known command gets no suggestion', nearestSlashCommand('/help') === undefined);
   check('plain text gets no suggestion', nearestSlashCommand('hello') === undefined);
+  check(
+    'slash tokenizer preserves quoted multi-word values',
+    JSON.stringify(tokenizeCommandLine('/skills add notes --instructions "Use this skill carefully"')) ===
+      JSON.stringify(['/skills', 'add', 'notes', '--instructions', 'Use this skill carefully']),
+  );
+  check(
+    'slash tokenizer supports single quotes and escaped spaces',
+    JSON.stringify(tokenizeCommandLine("set title 'hello world' path\\ with\\ spaces")) ===
+      JSON.stringify(['set', 'title', 'hello world', 'path with spaces']),
+  );
+  await expectThrow(
+    'slash tokenizer explains an unclosed quote',
+    () => tokenizeCommandLine('/skills add notes --description "unfinished'),
+    /Unclosed double quote/,
+  );
 
   process.stdout.write('\nORCHESTRATOR: plan parsing\n');
   const sample = [

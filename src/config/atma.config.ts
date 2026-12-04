@@ -44,8 +44,12 @@ export const PROVIDER_IDS = [
 export const TOOL_NAMES = [
   'read_file',
   'write_file',
+  'delete_file',
+  'rename_file',
   'list_dir',
   'run_command',
+  'web_search',
+  'web_fetch',
 ] as const satisfies readonly ToolName[];
 
 /** Built-in agents get rich default prompts from `roles.prompt.ts`. */
@@ -241,7 +245,16 @@ export function createDefaultConfig(): AtmaGlobalConfig {
         fallback: ['anthropic', 'openrouter', 'groq', 'ollama'],
         temperature: 0.2,
         maxTokens: 8192,
-        tools: ['read_file', 'write_file', 'list_dir', 'run_command'],
+        tools: [
+          'read_file',
+          'write_file',
+          'delete_file',
+          'rename_file',
+          'list_dir',
+          'run_command',
+          'web_search',
+          'web_fetch',
+        ],
         reportsTo: null,
         skills: [],
         skillMode: 'off',
@@ -263,7 +276,15 @@ export function createDefaultConfig(): AtmaGlobalConfig {
         fallback: ['openrouter', 'groq', 'mistral'],
         temperature: 0.4,
         maxTokens: 4096,
-        tools: ['read_file', 'write_file', 'list_dir'],
+        tools: [
+          'read_file',
+          'write_file',
+          'delete_file',
+          'rename_file',
+          'list_dir',
+          'web_search',
+          'web_fetch',
+        ],
         reportsTo: 'ceo',
       },
       cto: {
@@ -283,7 +304,16 @@ export function createDefaultConfig(): AtmaGlobalConfig {
         fallback: ['openrouter', 'deepseek', 'together', 'ollama'],
         temperature: 0.15,
         maxTokens: 8192,
-        tools: ['read_file', 'write_file', 'list_dir', 'run_command'],
+        tools: [
+          'read_file',
+          'write_file',
+          'delete_file',
+          'rename_file',
+          'list_dir',
+          'run_command',
+          'web_search',
+          'web_fetch',
+        ],
         reportsTo: 'cto',
       },
       qa_reviewer: {

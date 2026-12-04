@@ -130,9 +130,24 @@ export const PROVIDERS: readonly ProviderConfig[] = [
 /* Roles                                                                      */
 /* -------------------------------------------------------------------------- */
 
-const ENGINEER_TOOLS: ToolName[] = ['read_file', 'write_file', 'list_dir', 'run_command'];
+const WEB_TOOLS: ToolName[] = ['web_search', 'web_fetch'];
+const FILE_WRITE_TOOLS: ToolName[] = ['delete_file', 'rename_file'];
+const ENGINEER_TOOLS: ToolName[] = [
+  'read_file',
+  'write_file',
+  ...FILE_WRITE_TOOLS,
+  'list_dir',
+  'run_command',
+  ...WEB_TOOLS,
+];
 const READ_ONLY_TOOLS: ToolName[] = ['read_file', 'list_dir'];
-const RESEARCH_TOOLS: ToolName[] = ['read_file', 'write_file', 'list_dir'];
+const RESEARCH_TOOLS: ToolName[] = [
+  'read_file',
+  'write_file',
+  ...FILE_WRITE_TOOLS,
+  'list_dir',
+  ...WEB_TOOLS,
+];
 
 /**
  * Code-level defaults for built-in agents. The global JSON config can override
@@ -234,7 +249,7 @@ function buildRuntime(): RuntimeConfig {
     logLevel: (env.get('LOG_LEVEL', 'info') as RuntimeConfig['logLevel']) ?? 'info',
     workspaceDir: env.getPath('DEFAULT_WORKSPACE', './workspace'),
     runsDir: env.getPath('DEFAULT_RUNS_DIR', './runs'),
-    allowNetworkTools: env.getBool('ALLOW_NETWORK_TOOLS', false),
+    allowNetworkTools: env.getBool('ALLOW_NETWORK_TOOLS', true),
   };
 }
 

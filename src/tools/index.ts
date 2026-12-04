@@ -5,13 +5,24 @@
 
 import { listDirTool, readFileTool, writeFileTool } from './file.tools.js';
 import { createRunCommandTool } from './command.tool.js';
+import { createWebFetchTool, createWebSearchTool } from './web.tools.js';
+import { deleteFileTool, renameFileTool } from './delete.tools.js';
 import type { Tool, ToolContext, ToolName, ToolResult } from '../types.js';
 
 export type { Tool } from '../types.js';
 export { SafetyError } from './safety.js';
 
 export function createToolRegistry(allowNetwork: boolean): Map<ToolName, Tool> {
-  const tools: Tool[] = [readFileTool, writeFileTool, listDirTool, createRunCommandTool(allowNetwork)];
+  const tools: Tool[] = [
+    readFileTool,
+    writeFileTool,
+    deleteFileTool,
+    renameFileTool,
+    listDirTool,
+    createRunCommandTool(allowNetwork),
+    createWebSearchTool(allowNetwork),
+    createWebFetchTool(allowNetwork),
+  ];
   return new Map(tools.map((tool) => [tool.definition.name as ToolName, tool]));
 }
 

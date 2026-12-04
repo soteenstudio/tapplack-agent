@@ -144,7 +144,12 @@ export class Orchestrator {
   }
 
   /** Entry point: run the configured workflow for a task and return the report. */
-  async run(task: string, externalSignal?: AbortSignal, priorContext?: string): Promise<RunReport> {
+  async run(
+    task: string,
+    externalSignal?: AbortSignal,
+    priorContext?: string,
+    appliedActions?: { tool: string; args: Record<string, unknown> }[],
+  ): Promise<RunReport> {
     const runId = makeRunId();
     const startedAt = new Date().toISOString();
     const artifactsDir = join(this.runtime.runsDir, runId);
@@ -185,6 +190,7 @@ export class Orchestrator {
       return agent.invoke({
         brief,
         ...(context ? { context } : {}),
+        ...(appliedActions && appliedActions.length > 0 ? { appliedActions } : {}),
         signal,
         tokenBudget: tokenBudgetFor(role),
       });
@@ -295,6 +301,14 @@ export class Orchestrator {
     const roleId = this.config.singleAgent;
     const role = this.requireRole(roleId);
     const record = await invoke(roleId, this.singleBrief(task, priorContext), undefined, signal);
+
+    // Agent can explicitly abort when it knows it cannot continue.
+    const status = parseTaskStatus(record.output);
+    if (status === 'aborted') {
+      record.finishReason = 'aborted';
+      this.logger.info(`${roleId} aborted the task`);
+    }
+
     await push({ role: roleId, title: role.title, record });
     return record.output;
   }
@@ -349,10 +363,22 @@ export class Orchestrator {
 
       await push({ role: roleId, title: role.title, record });
 
+      // Agent can explicitly abort when it knows it cannot continue.
+      const status = parseTaskStatus(record.output);
+      if (status === 'aborted') {
+        record.finishReason = 'aborted';
+        this.logger.info(`${roleId} aborted the task`);
+      }
+
       // A blocked side effect pauses the whole pipeline: continuing would let
       // later stages report success while the real action is still unapplied.
       if (record.pendingApproval) {
         this.logger.info(`${roleId} stopped on a pending human action; pausing pipeline`);
+        return record.output;
+      }
+
+      if (status === 'aborted') {
+        this.logger.info(`Pipeline stopped because ${roleId} aborted the task`);
         return record.output;
       }
 
@@ -401,6 +427,9 @@ export class Orchestrator {
       `TASK:\n${task}`,
       'Decide whether the user needs a direct answer, one clarifying question, or real work.',
       'Use your tools when the task requires reading or changing the workspace, and verify the result before reporting.',
+      'If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using `web_search` and then `web_fetch` to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code.',
+      'After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.',
+      'Before reporting failure, try at least two different approaches (for example a different command, reading related files first, or writing a simpler version). Only emit `TASK STATUS: aborted` followed by a short reason if you have genuinely exhausted reasonable alternatives and cannot proceed. Do not keep retrying the exact same failing action.',
     ];
     if (context) {
       parts.push(`PRIOR CONTEXT FROM EARLIER IN THIS SESSION:\n${context}\n\nKeep continuity with it; do not restate it verbatim.`);
@@ -422,6 +451,9 @@ export class Orchestrator {
         'You are the first agent in a multi-agent pipeline.',
         `TASK:\n${task}`,
         'Produce the work product your role defines. If you emit a line `ACTION: answer` or `ACTION: clarify`, the pipeline stops after you.',
+        'If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using `web_search` and then `web_fetch` to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code.',
+        'After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.',
+        'Before reporting failure, try at least two different approaches. Only emit `TASK STATUS: aborted` followed by a short reason if you have genuinely exhausted reasonable alternatives.',
       ].join('\n\n');
       return priorContext ? `${brief}\n\nPRIOR CONTEXT FROM EARLIER IN THIS SESSION:\n${priorContext}` : brief;
     }
@@ -447,6 +479,9 @@ export class Orchestrator {
       `You are the "${roleId}" stage in a multi-agent workflow.`,
       'Do your part using the context from the previous stages. Use your tools when the task requires reading or changing the workspace.',
       'Produce your work product in the structure your role prompt defines. Do not restate the task.',
+      'If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using `web_search` and then `web_fetch` to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code.',
+      'After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.',
+      'Before reporting failure, try at least two different approaches. Only emit `TASK STATUS: aborted` followed by a short reason if you have genuinely exhausted reasonable alternatives.',
     ].join('\n');
   }
 
@@ -600,6 +635,13 @@ export function parseCeoPlan(output: string): CeoPlan {
   };
 }
 
+/** Parse `TASK STATUS: aborted` (or `complete`) from agent output. Returns null when absent. */
+export function parseTaskStatus(output: string): 'aborted' | 'complete' | null {
+  const match = output.match(/TASK\s*STATUS\s*:\s*(aborted|complete)/i);
+  if (!match) return null;
+  return match[1]?.toLowerCase() === 'aborted' ? 'aborted' : 'complete';
+}
+
 function buildEngineerBrief(plan: CeoPlan, ctoOutput: string): string {
   const tasks = extractSection(ctoOutput, 'TASK BREAKDOWN');
   return [
@@ -659,6 +701,7 @@ function emptyRecord(role: RoleId, config: CompanyConfig): AgentRunRecord {
     skills: [],
     output: '',
     pendingApproval: null,
+    appliedActions: [],
   };
 }
 

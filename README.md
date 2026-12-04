@@ -294,22 +294,23 @@ with agents.<id>.autoApply (or /skills mode <agent> auto) to let the agent apply
 this action itself.`
 
 Instead of failing silently, the agent now **stops and surfaces the pending
-action** (`AWAITING HUMAN APPLYMENT`) with the tool name and args. The REPL asks:
+action** (`ACTION NEEDS APPROVAL`) with the tool name and args. The REPL asks:
 
 ```text
-AWAITING HUMAN APPLYMENT
+ACTION NEEDS APPROVAL
   agent      senior_engineer
-  action     write_file {"path":"src/app.ts"}
+  action     write_file src/app.ts
   ...
 
-  a  auto-apply this action now
-  m  manual apply (skip — a human applies it)
+  a  apply this exact action now
+  m  keep it pending for later
 ```
 
-Answering `a` re-runs the task with auto-apply forced on for that agent; answering
-anything else (or `m`) keeps the action pending in the session so `/apply` can
-execute it later. The decision is recorded in the run report (`pendingApproval`)
-and in `runs/<run-id>/FINAL.md`.
+Answering `a` applies the exact reviewed tool action; it does not rerun the agent
+or regenerate the action. Answering anything else (or `m`) keeps it pending in
+the current REPL session so `/apply` can execute it later. Pending approvals are
+in-memory only, so resolve or cancel one before exiting. The decision is recorded
+in the run report (`pendingApproval`) and in `runs/<run-id>/FINAL.md`.
 
 Every applied write is shown in the terminal as a unified diff (new files are
 shown as full `+` additions), so you can review the exact lines the agent
@@ -330,25 +331,32 @@ command (manual apply):
 
 ```text
 you › /apply
-+- MANUAL APPLY -----------------------------------------------------------+
++- APPLYING ACTION --------------------------------------------------------+
 | agent      senior_engineer                                            |
 | action     write_file src/app.ts  (42 lines · 1180 bytes)              |
-| OK applied by human                                                   |
 +------------------------------------------------------------------------+
 ```
 
-`/apply` executes the pending action (file write / shell command) through the same
-safety-gated tool layer, prints the resulting diff, clears the pending state, and
-skips the agent loop for that action. It errors helpfully when no action is
-pending.
+`/apply` executes the exact pending action (file write / shell command) through
+the same safety-gated tool layer, prints a fresh preview and resulting diff, then
+clears the pending state on success. It never reruns the agent. A failed action
+stays pending for a retry. Use `/apply status` to inspect the action and preview
+it again, or `/apply cancel` to discard it. Starting another task is blocked
+while an approval is pending so it cannot be silently replaced.
 
 ### Session context
 
-The REPL keeps a per-chat-session context: every task's final report is appended
-to the running context and handed to the next agent run as `PRIOR CONTEXT FROM
-EARLIER IN THIS SESSION`, so a follow-up task in the same chat session knows what
-was already delivered. The current context is persisted to
-`runs/session-context.md`.
+Each interactive REPL launch creates an isolated chat session under
+`runs/sessions/<session-id>.md`. User tasks and Atma's final reports are appended
+to that session transcript and the accumulated context is handed to later tasks
+as `PRIOR CONTEXT FROM EARLIER IN THIS SESSION`. A new REPL launch starts a fresh
+session and does not mix its memory with earlier sessions.
+
+When a manual-approval action is applied, Atma resumes the original task in a
+new agent invocation. The agent is instructed to inspect the current workspace,
+avoid repeating completed work, perform any remaining actions, and verify the
+result. If another action needs approval, the approval/resume cycle repeats until
+the agent finishes or the operator leaves an action pending.
 
 ### Environment overrides
 

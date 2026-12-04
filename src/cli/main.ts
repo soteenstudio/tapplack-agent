@@ -9,6 +9,7 @@
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
@@ -23,7 +24,7 @@ import { createToolRegistry, executeTool } from '../tools/index.js';
 import { resolveInsideWorkspace } from '../tools/safety.js';
 import { configCommand, configMenu } from './config.command.js';
 import { renderSkillsHelp, skillsCommand } from './skills.command.js';
-import { completeSlash, nearestSlashCommand } from './slash.js';
+import { completeSlash, nearestSlashCommand, tokenizeCommandLine } from './slash.js';
 import { renderDiff, renderFileChange, summarizeAction } from './code.js';
 import {
   renderDoctor,
@@ -49,7 +50,7 @@ import {
   renderHeader,
   roleBadge,
 } from '../ui/theme.js';
-import type { CompanyConfig, FileChangeEvent, PendingApproval, RoleConfig, ToolContext, ToolName } from '../types.js';
+import type { CompanyConfig, FileChangeEvent, PendingApproval, ToolContext, ToolName } from '../types.js';
 import type { RunReport } from '../core/orchestrator.js';
 
 const ATMA_VERSION = '1.0.0';
@@ -240,8 +241,85 @@ function printSessionHeader(
   }
 }
 
+function printCommandError(command: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  stdout.write(
+    `${box(`${command} FAILED`, [
+      message,
+      '',
+      `${paint('hint', 'dim')} Run ${command} help for usage, or /help for available commands.`,
+    ], { tone: 'red' })}\n\n`,
+  );
+}
+
 function streamFileChange(event: FileChangeEvent): void {
   stdout.write(`\n${renderFileChange(event)}\n`);
+}
+
+/**
+ * Execute the exact action held by the human-approval gate. This deliberately
+ * does not rerun the agent: rerunning could repeat earlier work or generate a
+ * different action from the one the operator reviewed.
+ */
+interface ApplyResult {
+  ok: boolean;
+  /** Error message when ok is false, so the agent can read it and adapt. */
+  error?: string;
+}
+
+async function applyPendingAction(
+  pending: PendingApproval,
+  config: CompanyConfig,
+  tools: ReturnType<typeof createToolRegistry>,
+): Promise<ApplyResult> {
+  const tool = tools.get(pending.tool as ToolName);
+  if (!tool) {
+    const message = `The pending tool "${pending.tool}" is not available in the current tool registry.`;
+    stdout.write(
+      `${box('APPLY FAILED', [message, 'Check the agent tool configuration.'], { tone: 'red' })}\n`,
+    );
+    return { ok: false, error: message };
+  }
+
+  const controller = new AbortController();
+  let diff = '';
+  const ctx: ToolContext = {
+    workspaceDir: config.runtime.workspaceDir,
+    signal: controller.signal,
+    log: () => {},
+    onFileChange: (change) => {
+      diff = renderFileChange({ role: pending.agentId, change });
+    },
+  };
+
+  stdout.write(
+    `${box('APPLYING ACTION', [
+      `${paint('agent', 'dim')}  ${pending.agentId}`,
+      `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
+    ], { tone: 'cyan' })}\n`,
+  );
+  const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
+  if (preview) stdout.write(`${preview}\n`);
+
+  try {
+    const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
+    stdout.write(
+      `${box(result.ok ? 'APPLIED' : 'APPLY FAILED', [
+        result.ok
+          ? `${paint('OK', 'bold', 'brightGreen')} action completed successfully`
+          : `${paint('ERR', 'bold', 'brightRed')} ${result.content}`,
+        ...(result.ok ? [] : ['The action was not applied. The agent will evaluate and adapt.']),
+      ], { tone: result.ok ? 'brightGreen' : 'red' })}\n`,
+    );
+    if (diff) stdout.write(`${diff}\n`);
+    return result.ok ? { ok: true } : { ok: false, error: result.content };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    stdout.write(
+      `${box('APPLY FAILED', [message, 'The agent will evaluate and adapt.'], { tone: 'red' })}\n`,
+    );
+    return { ok: false, error: message };
+  }
 }
 
 async function renderPendingPreview(
@@ -257,7 +335,13 @@ async function renderPendingPreview(
   let before: string | null = null;
   try {
     before = await readFile(resolveInsideWorkspace(workspaceDir, relPath), 'utf8');
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      const message = error instanceof Error ? error.message : String(error);
+      return paint(`preview unavailable (${message}); the action has not been applied yet`, 'yellow');
+    }
+    // A missing file is a normal create operation, not a preview failure.
     before = null;
   }
   return renderDiff({ path: relPath, before, after: content }, { maxLines: 60 });
@@ -269,7 +353,11 @@ async function runTask(
   configPath: string,
   task: string,
   interactive: boolean,
-  options: { force?: boolean; priorContext?: string } = {},
+  options: {
+    force?: boolean;
+    priorContext?: string;
+    appliedActions?: { tool: string; args: Record<string, unknown> }[];
+  } = {},
 ): Promise<RunReport | null> {
   const controller = new AbortController();
   const onSigint = (): void => {
@@ -311,7 +399,12 @@ async function runTask(
       stdout.write(`\n${renderTaskReceipt(task, { forced: false })}\n`);
     }
 
-    const report = await orchestrator.run(task, controller.signal, options.priorContext);
+    const report = await orchestrator.run(
+      task,
+      controller.signal,
+      options.priorContext,
+      options.appliedActions,
+    );
     stdout.write(`\n${renderRunSummary(report, config, configPath)}\n`);
     return report;
   } catch (error) {
@@ -336,14 +429,31 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
   // Conversation context carried across tasks inside one REPL chat session.
   let sessionContext = '';
+  const sessionId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
+  const sessionMemoryDir = join(config.runtime.runsDir, 'sessions');
+  const sessionMemoryPath = join(sessionMemoryDir, `${sessionId}.md`);
   let pendingApproval: PendingApproval | null = null;
-  const tools = createToolRegistry(config.runtime.allowNetworkTools);
+  let pendingTask = '';
+  let pendingPriorContext = '';
+  /** Side-effect actions the operator has applied in this REPL session (so later invocations do not repeat them). */
+  let appliedActions: { tool: string; args: Record<string, unknown> }[] = [];
+  /** Outcomes of every task run in this REPL session, so failures are visible and can be carried into context. */
+  interface TaskOutcome {
+    task: string;
+    status: 'success' | 'failed' | 'pending';
+    reason?: string;
+    finishedAt: string;
+    runId?: string;
+  }
+  const taskHistory: TaskOutcome[] = [];
+  let tools = createToolRegistry(config.runtime.allowNetworkTools);
 
   // Config edits inside the REPL must take effect without a restart.
   const refresh = (): void => {
     config = loadCompanyConfig();
     factory = new ProviderFactory(config);
     orchestrator = new Orchestrator({ config, logger, onFileChange: streamFileChange });
+    tools = createToolRegistry(config.runtime.allowNetworkTools);
   };
 
   const rl = createInterface({
@@ -352,6 +462,9 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     terminal: Boolean(stdout.isTTY),
     completer: (line: string) => completeSlash(line),
   });
+
+  await mkdir(sessionMemoryDir, { recursive: true });
+  await writeFile(sessionMemoryPath, `# Atma chat session ${sessionId}\n\nStarted: ${new Date().toISOString()}\n`, 'utf8');
 
   stdout.write(`${divider('READY')}\n`);
   stdout.write(
@@ -366,6 +479,240 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     )}\n`,
   );
   stdout.write(`${paint('Tab completes slash commands', 'dim')}\n\n`);
+
+  const persistTurn = async (user: string, assistant: string): Promise<void> => {
+    const turn = `\n\n## User\n\n${user.trim()}\n\n## Atma\n\n${assistant.trim() || '(no final text)' }\n`;
+    sessionContext = [sessionContext, `USER: ${user.trim()}\nATMA: ${assistant.trim()}`]
+      .filter(Boolean).join('\n\n---\n\n');
+    await writeFile(sessionMemoryPath, turn, { encoding: 'utf8', flag: 'a' });
+  };
+
+  const appliedSection = (): string =>
+    appliedActions.length > 0
+      ? `\n\nACTIONS ALREADY APPLIED (do not repeat):\n${appliedActions
+          .map((a) => `- ${a.tool}: ${JSON.stringify(a.args).slice(0, 200)}`)
+          .join('\n')}`
+      : '';
+
+  /** Recursively sort object keys so equivalent arguments produce identical JSON. */
+  const normalizeArgs = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(normalizeArgs);
+    }
+    if (value !== null && typeof value === 'object') {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(value).sort()) {
+        sorted[key] = normalizeArgs((value as Record<string, unknown>)[key]);
+      }
+      return sorted;
+    }
+    return value;
+  };
+
+  const markApplied = (action: PendingApproval): void => {
+    if (
+      !appliedActions.some(
+        (a) =>
+          a.tool === action.tool &&
+          JSON.stringify(normalizeArgs(a.args)) === JSON.stringify(normalizeArgs(action.args)),
+      )
+    ) {
+      appliedActions.push(action);
+    }
+  };
+
+  /** Record the outcome of one task so it can be shown via /history and carried into later agent context. */
+  const recordTaskOutcome = (task: string, report: RunReport | null, error?: unknown): void => {
+    const now = new Date().toISOString();
+    if (error || report === null) {
+      taskHistory.push({
+        task,
+        status: 'failed',
+        reason: error instanceof Error ? error.message : String(error) || 'Task failed with no report',
+        finishedAt: now,
+      });
+      return;
+    }
+    if (report?.pendingApproval) {
+      taskHistory.push({
+        task,
+        status: 'pending',
+        reason: `Waiting for human approval: ${report.pendingApproval.tool}`,
+        finishedAt: now,
+        runId: report.runId,
+      });
+      return;
+    }
+    const failedStages = report.stages.filter(
+      (s) => !s.skipped && (s.record.finishReason === 'error' || s.record.finishReason === 'aborted'),
+    );
+    const abortedReason = report.stages
+      .filter((s) => !s.skipped && s.record.finishReason === 'aborted')
+      .map((s) => `${s.role}: aborted`)
+      .join('; ');
+    if (failedStages.length > 0 || report.incidents.length > 0 || abortedReason) {
+      taskHistory.push({
+        task,
+        status: 'failed',
+        reason:
+          abortedReason ||
+          failedStages
+            .map((s) => `${s.role}: ${s.record.finishReason}`)
+            .join('; ') ||
+          report.incidents.join('; '),
+        finishedAt: now,
+        runId: report.runId,
+      });
+      return;
+    }
+    taskHistory.push({
+      task,
+      status: 'success',
+      finishedAt: now,
+      runId: report.runId,
+    });
+  };
+
+  /** Human-readable summary of task outcomes in this session (used as agent context). */
+  const taskHistorySummary = (): string => {
+    if (taskHistory.length === 0) return '';
+    const lines = taskHistory.map((t, i) => {
+      const label = t.status === 'success' ? '✓' : t.status === 'pending' ? '⏳' : '✗';
+      const reason = t.reason ? ` — ${t.reason}` : '';
+      return `${i + 1}. [${label}] ${t.task}${reason}`;
+    });
+    return `TASK HISTORY (this session):\n${lines.join('\n')}`;
+  };
+
+  const resumeOriginalTask = async (
+    carriedAppliedActions: PendingApproval[] = [],
+    applyFailure?: { tool: string; args: Record<string, unknown>; error: string },
+  ): Promise<RunReport | null> => {
+    if (!pendingTask) return null;
+    const originalTask = pendingTask;
+    const prior = [pendingPriorContext, sessionContext].filter(Boolean).join('\n\n---\n\n');
+    for (const action of carriedAppliedActions) markApplied(action);
+    pendingTask = '';
+    pendingPriorContext = '';
+
+    const failureSection = applyFailure
+      ? `\n\nPREVIOUS APPLY FAILED (read this and adapt):\n- Tool: ${applyFailure.tool}\n- Args: ${JSON.stringify(applyFailure.args).slice(0, 300)}\n- Error: ${applyFailure.error}\n\nThis error is NOT a reason to give up. Try at least two different approaches before considering the task blocked — for example use a different command, read related files first, or write a simpler version. Do not repeat the exact same failing action.` : '';
+
+    const buildResumeTask = (extraHint: string): string =>
+      `Continue the original task to completion. ${extraHint} Inspect the current workspace state, do not repeat completed actions, identify any remaining required actions, execute them, verify the result, and report only when the task is complete.${appliedSection()}${failureSection}\n\nORIGINAL TASK:\n${originalTask}`;
+
+    let report = await runTask(
+      orchestrator, config, configPath,
+      buildResumeTask(applyFailure
+        ? 'The previous apply failed. See the error above and try a different approach to reach the goal.'
+        : 'The previously pending action has now been applied.'),
+      true,
+      { force: true, priorContext: prior || undefined, appliedActions },
+    );
+
+    // Keep invoking the agent until it either:
+    //   - completes the task (finishReason !== 'aborted' && !== 'error' && no pending approval)
+    //   - explicitly aborts (TASK STATUS: aborted -> finishReason === 'aborted')
+    //   - fails (finishReason === 'error')
+    //   - requests another human approval (pendingApproval)
+    // After an apply failure we give the agent up to 10 rounds to adapt before
+    // treating the task as failed and moving on.
+    const lastFinishReason = (r: RunReport | null): string | null => {
+      if (!r) return null;
+      const last = [...r.stages].reverse().find((s) => !s.skipped);
+      return last?.record.finishReason ?? null;
+    };
+
+    let rounds = 0;
+    while (true) {
+      rounds += 1;
+      const reason = lastFinishReason(report);
+
+      // Agent explicitly aborted: it knows it cannot continue.
+      if (reason === 'aborted') {
+        pendingApproval = null;
+        if (report) await persistTurn(originalTask, report.finalReport);
+        recordTaskOutcome(originalTask, report);
+        return report;
+      }
+
+      // Hard failure: cannot continue.
+      if (reason === 'error' && !report?.pendingApproval) {
+        pendingApproval = null;
+        if (report) await persistTurn(originalTask, report.finalReport);
+        recordTaskOutcome(originalTask, report);
+        return report;
+      }
+
+      // Task completed successfully.
+      if (report && !report.pendingApproval && reason !== 'error' && reason !== 'aborted') {
+        pendingApproval = null;
+        if (report) await persistTurn(originalTask, report.finalReport);
+        recordTaskOutcome(originalTask, report);
+        return report;
+      }
+
+      // Human approval needed.
+      if (report?.pendingApproval) {
+        const next = report.pendingApproval;
+        stdout.write(`\n${box('ACTION NEEDS APPROVAL', [
+          `${paint('agent', 'dim')}  ${next.agentId}`,
+          `${paint('action', 'dim')} ${summarizeAction(next.tool, next.args)}`,
+          '',
+          next.reason,
+          '',
+          `${paint('y', 'bold', 'brightCyan')} apply this exact action`,
+          `${paint('n', 'bold', 'brightGreen')} keep pending for /apply`,
+        ], { tone: 'brightYellow' })}\n`);
+        const preview = await renderPendingPreview(next, config.runtime.workspaceDir);
+        if (preview) stdout.write(`${preview}\n`);
+        const answer = (await rl.question('Apply this exact action? [y/N]: ')).trim().toLowerCase();
+        if (!['y', 'yes', 'a', 'auto'].includes(answer)) {
+          pendingApproval = next;
+          pendingTask = originalTask;
+          pendingPriorContext = prior;
+          stdout.write(`${paint('PENDING', 'bold', 'yellow')} use /apply when ready\n\n`);
+          return null;
+        }
+        const result = await applyPendingAction(next, config, tools);
+        if (!result.ok) {
+          // Apply failed: recurse so the agent can adapt with the error in context.
+          const nextReport = await resumeOriginalTask(
+            [],
+            { tool: next.tool, args: next.args, error: result.error ?? 'unknown apply error' },
+          );
+          recordTaskOutcome(originalTask, nextReport);
+          return nextReport;
+        }
+        markApplied(next);
+        report = await runTask(
+          orchestrator, config, configPath,
+          buildResumeTask('The latest pending action has now been applied.'),
+          true,
+          { force: true, priorContext: [prior, report.finalReport].filter(Boolean).join('\n\n---\n\n'), appliedActions },
+        );
+        continue;
+      }
+
+      // After an apply failure, give the agent more rounds to adapt. Stop
+      // retrying after 10 rounds so we don't loop forever on an impossible task.
+      if (applyFailure && rounds < 10) {
+        report = await runTask(
+          orchestrator, config, configPath,
+          buildResumeTask(`Attempt ${rounds}: the previous apply still failed (${applyFailure.error}). Try a completely different approach to reach the goal.`),
+          true,
+          { force: true, priorContext: [prior, report?.finalReport].filter(Boolean).join('\n\n---\n\n'), appliedActions },
+        );
+        continue;
+      }
+
+      // No more retries: treat as failed and move on.
+      pendingApproval = null;
+      if (report) await persistTurn(originalTask, report.finalReport);
+      recordTaskOutcome(originalTask, report);
+      return report;
+    }
+  };
 
   try {
     for (;;) {
@@ -385,7 +732,11 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
               `${paint('/skills', 'bold', 'cyan')}              list skills and agent bindings`,
               `${paint('/skills attach <agent> <id>', 'bold', 'cyan')}  pin a skill`,
               `${paint('/skills mode <agent> <mode>', 'bold', 'cyan')}  off | manual | auto`,
-              `${paint('/apply', 'bold', 'cyan')}              apply the pending action manually`,
+              `${paint('/apply', 'bold', 'cyan')}              apply the pending action`,
+              `${paint('/apply status', 'bold', 'cyan')}      inspect the pending action`,
+              `${paint('/apply cancel', 'bold', 'cyan')}      discard the pending action`,
+              `${paint('/history', 'bold', 'cyan')}             show task outcomes (success/failed/pending + reasons)`,
+              `${paint('/history clear', 'bold', 'cyan')}       clear the task history`,
               `${paint('/force <task>', 'bold', 'cyan')}        bypass the intent gate`,
               `${paint('/help', 'bold', 'cyan')}                this list`,
               `${paint('/exit', 'bold', 'cyan')}                quit`,
@@ -404,27 +755,33 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         continue;
       }
 
-      if (input === '/skills') {
-        skillsCommand([]);
-        continue;
-      }
-      if (input.startsWith('/skills ')) {
-        const parts = input.slice('/skills '.length).trim().split(/\s+/).filter(Boolean);
-        if (parts[0] === 'help' || parts[0] === '--help' || parts[0] === '-h') {
-          stdout.write(`${renderSkillsHelp()}\n`);
-        } else if (skillsCommand(parts)) {
-          refresh();
+      if (input === '/skills' || input.startsWith('/skills ')) {
+        try {
+          const parts = input === '/skills'
+            ? []
+            : tokenizeCommandLine(input.slice('/skills '.length));
+          if (parts[0] === 'help' || parts[0] === '--help' || parts[0] === '-h') {
+            stdout.write(`${renderSkillsHelp()}\n`);
+          } else if (skillsCommand(parts)) {
+            refresh();
+          }
+        } catch (error) {
+          printCommandError('/skills', error);
         }
         continue;
       }
 
       if (input === '/config') {
-        await configMenu(rl);
-        refresh();
+        try {
+          await configMenu(rl);
+          refresh();
+        } catch (error) {
+          printCommandError('/config', error);
+        }
         continue;
       }
       if (input.startsWith('/config ')) {
-        const parts = input.slice('/config '.length).trim().split(/\s+/).filter(Boolean);
+        const parts = tokenizeCommandLine(input.slice('/config '.length));
         const sub = (parts[0] ?? '').toLowerCase();
 
         // These two need the terminal in a state the REPL does not own.
@@ -441,67 +798,129 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
           continue;
         }
 
-        await configCommand(parts);
-        refresh();
+        try {
+          await configCommand(parts);
+          refresh();
+        } catch (error) {
+          printCommandError('/config', error);
+        }
         continue;
       }
 
       if (input === '/apply' || input.startsWith('/apply ')) {
-        if (!pendingApproval) {
+        const subcommand = input.slice('/apply'.length).trim().toLowerCase();
+
+        if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
           stdout.write(
-            `\n${box(
-              'MANUAL APPLY',
-              [
-                'No pending action to apply.',
-                '',
-                `${paint('run a task that triggers one first', 'dim')} ${paint(dot(), 'dim')} ${paint(
-                  'or set agents.<id>.autoApply=false',
-                  'dim',
-                )}`,
-              ],
-              { tone: 'brightYellow' },
-            )}\n`,
+            `${box('APPLY', [
+              `${paint('/apply', 'bold', 'cyan')}          apply the pending action`,
+              `${paint('/apply status', 'bold', 'cyan')}  inspect the pending action`,
+              `${paint('/apply cancel', 'bold', 'cyan')}  discard the pending action`,
+            ], { tone: 'cyan' })}\n\n`,
           );
           continue;
         }
-        const pending = pendingApproval;
-        const tool = tools.get(pending.tool as ToolName);
-        if (!tool) {
-          stdout.write(`\n${paint('WRN', 'bold', 'yellow')} unknown tool "${pending.tool}" for manual apply\n`);
+
+        if (!pendingApproval) {
+          stdout.write(
+            `${box('PENDING ACTION', [
+              'There is no action waiting for approval.',
+              '',
+              `${paint('hint', 'dim')} Set an agent to manual approval with ${paint('autoApply=false', 'bold')}, then run a task.`,
+            ], { tone: 'yellow' })}\n\n`,
+          );
+          continue;
+        }
+
+        if (subcommand === 'status') {
+          const pending = pendingApproval;
+          stdout.write(
+            `${box('PENDING ACTION', [
+              `${paint('agent', 'dim')}  ${pending.agentId}`,
+              `${paint('tool', 'dim')}   ${pending.tool}`,
+              `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
+              '',
+              pending.reason,
+              '',
+              paint('This approval is held in memory only; resolve it before exiting the session.', 'dim'),
+              '',
+              `${paint('next', 'dim')} Run ${paint('/apply', 'bold', 'cyan')} to execute, or ${paint('/apply cancel', 'bold', 'cyan')} to discard.`,
+            ], { tone: 'yellow' })}\n`,
+          );
+          const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
+          if (preview) stdout.write(`${preview}\n`);
+          stdout.write('\n');
+          continue;
+        }
+
+        if (subcommand === 'cancel') {
+          stdout.write(
+            `${paint('OK', 'bold', 'brightGreen')} discarded pending action: ${summarizeAction(
+              pendingApproval.tool,
+              pendingApproval.args,
+            )}\n\n`,
+          );
           pendingApproval = null;
           continue;
         }
 
-        const controller = new AbortController();
-        let diff = '';
-        const ctx: ToolContext = {
-          workspaceDir: config.runtime.workspaceDir,
-          signal: controller.signal,
-          log: () => {},
-          onFileChange: (change) => {
-            diff = renderFileChange({ role: pending.agentId, change });
-          },
-        };
-        const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
-        stdout.write(
-          `\n${box(
-            'MANUAL APPLY',
-            [
-              `${paint('agent', 'dim')}  ${pending.agentId}`,
-              `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
-              '',
-              result.ok
-                ? `${paint('OK', 'bold', 'brightGreen')} applied by human`
-                : `${paint('ERR', 'bold', 'brightRed')} ${result.content}`,
-            ],
-            { tone: result.ok ? 'brightGreen' : 'brightRed' },
-          )}\n`,
-        );
-        if (diff.length > 0) stdout.write(`${diff}\n`);
+        if (subcommand.length > 0) {
+          stdout.write(`${paint('hint', 'dim')} Usage: /apply [status|cancel]\n\n`);
+          continue;
+        }
 
-        // Keep a failed action pending so the operator can fix the workspace
-        // and retry; a successful apply clears it.
-        if (result.ok) pendingApproval = null;
+        const pending = pendingApproval;
+        const result = await applyPendingAction(pending, config, tools);
+        if (result.ok) {
+          markApplied(pending);
+          pendingApproval = null;
+          await resumeOriginalTask();
+        } else {
+          // Apply failed: do not keep waiting. Tell the agent what failed and
+          // let it evaluate a different approach to reach the goal.
+          pendingApproval = null;
+          await resumeOriginalTask(
+            [],
+            { tool: pending.tool, args: pending.args, error: result.error ?? 'unknown apply error' },
+          );
+        }
+        stdout.write('\n');
+        continue;
+      }
+
+      if (input === '/history' || input.startsWith('/history ')) {
+        const sub = input.slice('/history'.length).trim().toLowerCase();
+        if (sub === 'clear' || sub === '--clear' || sub === '-c') {
+          taskHistory.length = 0;
+          stdout.write(
+            `${paint('OK', 'bold', 'brightGreen')} task history cleared\n\n`,
+          );
+          continue;
+        }
+        stdout.write(
+          `${box(
+            'TASK HISTORY',
+            taskHistory.length === 0
+              ? ['No tasks have been run in this session.']
+              : taskHistory.map((t, i) => {
+                  const label =
+                    t.status === 'success'
+                      ? paint('✓', 'bold', 'brightGreen')
+                      : t.status === 'pending'
+                        ? paint('⏳', 'bold', 'yellow')
+                        : paint('✗', 'bold', 'brightRed');
+                  const reason = t.reason ? `  ${paint('reason:', 'dim')} ${t.reason}` : '';
+                  const runId = t.runId ? `  ${paint('run:', 'dim')} ${t.runId}` : '';
+                  return [
+                    `${i + 1}. [${label}] ${paint(t.task, 'bold')}${runId}`,
+                    reason,
+                  ].filter(Boolean).join('\n');
+                }),
+          )}\n\n`,
+        );
+        stdout.write(
+          `${paint('hint', 'dim')} Use ${paint('/history clear', 'dim')} to reset the history.\n\n`,
+        );
         continue;
       }
 
@@ -532,24 +951,45 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         continue;
       }
 
+      if (pendingApproval) {
+        stdout.write(
+          `${box('ACTION STILL PENDING', [
+            `An action is waiting: ${summarizeAction(pendingApproval.tool, pendingApproval.args)}`,
+            '',
+            `Run ${paint('/apply', 'bold', 'cyan')} to execute it, ${paint('/apply status', 'bold', 'cyan')} to review it, or ${paint('/apply cancel', 'bold', 'cyan')} to discard it.`,
+            'Start another task after resolving this action so it is not lost.',
+          ], { tone: 'yellow' })}\n\n`,
+        );
+        continue;
+      }
+
+      const combinedPrior = [sessionContext, taskHistorySummary()].filter(Boolean).join('\n\n---\n\n');
       const report = await runTask(orchestrator, config, configPath, input, true, {
         force,
-        priorContext: sessionContext || undefined,
+        priorContext: combinedPrior || undefined,
       });
+
+      // Record the outcome so the user can review it via /history and later
+      // agents can see which earlier tasks failed and why.
+      recordTaskOutcome(input, report);
 
       if (report?.pendingApproval) {
         const pending = report.pendingApproval;
+        pendingTask = input;
+        pendingPriorContext = [sessionContext, report.finalReport].filter(Boolean).join('\n\n---\n\n');
         stdout.write(
           `\n${box(
-            'AWAITING HUMAN APPLYMENT',
+            'ACTION NEEDS APPROVAL',
             [
               `${paint('agent', 'dim')}  ${pending.agentId}`,
               `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
               '',
               pending.reason,
               '',
-              `${paint('a', 'bold', 'brightCyan')} auto-apply this action now`,
-              `${paint('m', 'bold', 'brightGreen')} manual apply (keeps it pending for /apply)`,
+              paint('This approval stays in memory only until this REPL session ends.', 'dim'),
+              '',
+              `${paint('y', 'bold', 'brightCyan')} apply this exact action now`,
+              `${paint('n', 'bold', 'brightGreen')} keep it pending for /apply`,
             ],
             { tone: 'brightYellow' },
           )}\n`,
@@ -559,45 +999,32 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         if (preview) stdout.write(`${preview}\n`);
 
         const answer = (await rl.question(
-          `Auto-apply \`${pending.tool}\`? [a]uto / [m]anual: `,
+          `Apply this exact action now? [y]es / [n]o (default: no): `,
         )).trim().toLowerCase();
 
-        if (answer === 'a' || answer === 'yes') {
-          const pendingRole = config.roles[pending.agentId];
-          const approvalConfig: CompanyConfig = {
-            ...config,
-            roles: {
-              ...config.roles,
-              [pending.agentId]: { ...(pendingRole ?? ({} as RoleConfig)), autoApply: true },
-            },
-          };
-          const approvalOrchestrator = new Orchestrator({
-            config: approvalConfig,
-            logger,
-            onFileChange: streamFileChange,
-          });
-          const rerun = await runTask(approvalOrchestrator, approvalConfig, configPath, input, true, {
-            force: true,
-          });
-          pendingApproval = rerun?.pendingApproval ?? null;
-          if (rerun) {
-            sessionContext = sessionContext
-              ? `${sessionContext}\n\n---\n\n${rerun.finalReport}`
-              : rerun.finalReport;
-            await writeFile(
-              join(config.runtime.runsDir, 'session-context.md'),
-              sessionContext,
-              'utf8',
+        if (answer === 'y' || answer === 'yes' || answer === 'a' || answer === 'auto') {
+          const result = await applyPendingAction(pending, config, tools);
+          if (result.ok) {
+            markApplied(pending);
+            pendingApproval = null;
+            await resumeOriginalTask();
+          } else {
+            // Apply failed: do not keep waiting. Tell the agent what failed and
+            // let it evaluate a different approach to reach the goal.
+            pendingApproval = null;
+            await resumeOriginalTask(
+              [],
+              { tool: pending.tool, args: pending.args, error: result.error ?? 'unknown apply error' },
             );
           }
         } else {
-          // Keep the action in memory: `/apply` is the manual application path.
+          // Enter and every non-affirmative answer keep the action pending.
           pendingApproval = pending;
           stdout.write(
-            `\n${paint('PENDING', 'bold', 'yellow')} action kept for manual application ${paint(
+            `\n${paint('PENDING', 'bold', 'yellow')} action kept for later ${paint(
               dot(),
               'dim',
-            )} run ${paint('/apply', 'bold', 'cyan')} to execute it\n`,
+            )} run ${paint('/apply', 'bold', 'cyan')} when ready, or ${paint('/apply cancel', 'bold', 'cyan')} to discard\n`,
           );
         }
 
@@ -605,21 +1032,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         continue;
       }
 
-      if (report) {
-        sessionContext = sessionContext
-          ? `${sessionContext}\n\n---\n\n${report.finalReport}`
-          : report.finalReport;
-        await writeFile(join(config.runtime.runsDir, 'session-context.md'), sessionContext, 'utf8');
-
-        if (pendingApproval) {
-          stdout.write(
-            `${paint('note', 'dim')} pending action: ${summarizeAction(
-              pendingApproval.tool,
-              pendingApproval.args,
-            )} ${paint(dot(), 'dim')} run ${paint('/apply', 'bold', 'cyan')} to apply\n`,
-          );
-        }
-      }
+      if (report && !report.pendingApproval) await persistTurn(input, report.finalReport);
 
       stdout.write('\n');
     }
