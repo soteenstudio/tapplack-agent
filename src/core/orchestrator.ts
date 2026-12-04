@@ -1,0 +1,726 @@
+/**
+ * Workflow engine.
+ *
+ *   single (default) ──▶ one configurable agent owns the task end to end
+ *
+ *   multi (opt-in)   ──▶ workflowOrder[0] ──▶ workflowOrder[1] ──▶ …
+ *                                        └──▶ optional finalAgent
+ *
+ * Design notes:
+ *  - Agent ids, prompts, providers, tools, budgets, and order come from the
+ *    global config. Nothing here assumes a CEO/CTO/Engineer/QA org chart.
+ *  - Context passed forward is trimmed per agent with an explicit budget so a
+ *    single stage cannot blow the run's token ceiling.
+ *  - A run is checkpointed after every stage, so a crash (or a dead free tier)
+ *    does not lose completed work.
+ *  - In multi mode the first stage may stop the pipeline early by emitting
+ *    `ACTION: answer` or `ACTION: clarify`. A custom first agent that emits no
+ *    such line defaults to `build`, i.e. the pipeline keeps going.
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Agent, clamp } from './agent.js';
+import type { AgentRunRecord } from './agent.js';
+import { createToolRegistry } from '../tools/index.js';
+import { ProviderFactory } from '../providers/provider.factory.js';
+import { extractJson } from '../utils/json.js';
+import { ProviderChainError } from '../utils/errors.js';
+import type {
+  AgentMode,
+  CompanyConfig,
+  FileChangeEvent,
+  PendingApproval,
+  RoleConfig,
+  RoleId,
+  RuntimeConfig,
+  Tool,
+} from '../types.js';
+import type { Logger } from '../utils/logger.js';
+
+export interface OrchestratorOptions {
+  config: CompanyConfig;
+  logger: Logger;
+  tools?: Map<string, Tool>;
+  /** Injectable for tests; defaults to the real provider factory. */
+  factory?: ProviderFactory;
+  /** Optional CLI hook: stream file mutations as soon as a tool applies them. */
+  onFileChange?: (event: FileChangeEvent) => void;
+}
+
+export interface StageResult {
+  role: RoleId;
+  title: string;
+  record: AgentRunRecord;
+  /** Set when the stage was skipped by a condition, not by failure. */
+  skipped?: string;
+}
+
+export interface RunReport {
+  runId: string;
+  task: string;
+  mode: AgentMode;
+  startedAt: string;
+  finishedAt: string;
+  stages: StageResult[];
+  finalReport: string;
+  totals: {
+    agentCalls: number;
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    latencyMs: number;
+  };
+  /** Failures that were caught and degraded rather than aborting the run. */
+  incidents: string[];
+  artifactsDir: string;
+  reportPath: string;
+  /** Set when the last executed stage stopped on a pending human apply. */
+  pendingApproval: PendingApproval | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Budgets                                                                    */
+/* -------------------------------------------------------------------------- */
+
+const DEFAULT_CONTEXT_BUDGET = 20_000;
+const DEFAULT_TOKEN_BUDGET = 60_000;
+
+/** Character budgets per handoff for built-in agents; override per agent. */
+const BUILT_IN_CONTEXT_BUDGETS: Record<string, number> = {
+  assistant: 24_000,
+  ceo: 12_000,
+  researcher: 10_000,
+  cto: 20_000,
+  senior_engineer: 26_000,
+  qa_reviewer: 22_000,
+};
+
+const BUILT_IN_TOKEN_BUDGETS: Record<string, number> = {
+  assistant: 120_000,
+  ceo: 40_000,
+  researcher: 30_000,
+  cto: 60_000,
+  senior_engineer: 100_000,
+  qa_reviewer: 50_000,
+};
+
+function contextBudgetFor(role: RoleConfig): number {
+  return role.contextBudget ?? BUILT_IN_CONTEXT_BUDGETS[role.id] ?? DEFAULT_CONTEXT_BUDGET;
+}
+
+function tokenBudgetFor(role: RoleConfig): number {
+  return role.tokenBudget ?? BUILT_IN_TOKEN_BUDGETS[role.id] ?? DEFAULT_TOKEN_BUDGET;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Orchestrator                                                               */
+/* -------------------------------------------------------------------------- */
+
+type InvokeAgent = (
+  roleId: RoleId,
+  brief: string,
+  context: string | undefined,
+  signal: AbortSignal,
+) => Promise<AgentRunRecord>;
+
+type PushStage = (stage: StageResult) => Promise<void>;
+
+export class Orchestrator {
+  private readonly config: CompanyConfig;
+  private readonly runtime: RuntimeConfig;
+  private readonly logger: Logger;
+  private readonly factory: ProviderFactory;
+  private readonly tools: Map<string, Tool>;
+  private readonly onFileChange: ((event: FileChangeEvent) => void) | undefined;
+
+  constructor(options: OrchestratorOptions) {
+    this.config = options.config;
+    this.runtime = options.config.runtime;
+    this.logger = options.logger;
+    this.factory = options.factory ?? new ProviderFactory(options.config);
+    this.tools = options.tools ?? createToolRegistry(this.runtime.allowNetworkTools);
+    this.onFileChange = options.onFileChange;
+  }
+
+  /** Entry point: run the configured workflow for a task and return the report. */
+  async run(task: string, externalSignal?: AbortSignal, priorContext?: string): Promise<RunReport> {
+    const runId = makeRunId();
+    const startedAt = new Date().toISOString();
+    const artifactsDir = join(this.runtime.runsDir, runId);
+    await mkdir(artifactsDir, { recursive: true });
+
+    this.logger.info(`run ${runId} started`, {
+      mode: this.config.mode,
+      taskChars: task.length,
+    });
+    this.logProviders();
+
+    const stages: StageResult[] = [];
+    const incidents: string[] = [];
+    let agentCalls = 0;
+
+    // Caps shared by every stage; a leaked loop in one agent cannot starve the rest.
+    const callCap = this.runtime.maxAgentCallsPerRun;
+
+    const invokeAgent: InvokeAgent = async (roleId, brief, context, signal) => {
+      if (agentCalls >= callCap) {
+        throw new Error(`Agent call cap reached (${callCap}); refusing further delegation`);
+      }
+      agentCalls += 1;
+
+      const role = this.requireRole(roleId);
+      const stageLogger = this.logger.child(roleId);
+      stageLogger.info(`stage start - ${role.title}`);
+
+      const agent = new Agent(role, {
+        company: this.config,
+        factory: this.factory,
+        runtime: this.runtime,
+        logger: this.logger,
+        tools: this.tools,
+        ...(this.onFileChange ? { onFileChange: this.onFileChange } : {}),
+      });
+
+      return agent.invoke({
+        brief,
+        ...(context ? { context } : {}),
+        signal,
+        tokenBudget: tokenBudgetFor(role),
+      });
+    };
+
+    const checkpoint = async (stage: StageResult): Promise<void> => {
+      await writeFile(
+        join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.md`),
+        renderStage(stage),
+        'utf8',
+      );
+      await writeFile(
+        join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.json`),
+        JSON.stringify(stage, null, 2),
+        'utf8',
+      );
+    };
+
+    const pushStage: PushStage = async (stage) => {
+      stages.push(stage);
+      await checkpoint(stage);
+    };
+
+    const controller = new AbortController();
+    const onExternalAbort = (): void => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    let finalReport = '';
+    try {
+      finalReport =
+        this.config.mode === 'single'
+          ? await this.runSingle(task, controller.signal, invokeAgent, pushStage, priorContext)
+          : await this.runMulti(task, controller.signal, invokeAgent, pushStage, stages, incidents, priorContext);
+    } catch (error) {
+      // Partial run: keep what we have, report the failure honestly.
+      const incident = describeFailure('orchestrator', error);
+      incidents.push(incident);
+      this.logger.error(
+        incident,
+        error instanceof ProviderChainError ? { failures: error.failures.length } : undefined,
+      );
+      finalReport = `# RUN ABORTED\n\n${incident}\n\nCompleted stages: ${stages.length}. Artifacts in ${artifactsDir}.`;
+    } finally {
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+
+    const lastStage = [...stages].reverse().find((stage) => !stage.skipped);
+    const pendingApproval = lastStage?.record.pendingApproval ?? null;
+    if (pendingApproval) {
+      finalReport = [
+        '# PENDING HUMAN APPLYMENT',
+        '',
+        `Agent ${pendingApproval.agentId} wants to run \`${pendingApproval.tool}\`.`,
+        `Args: ${JSON.stringify(pendingApproval.args)}`,
+        '',
+        pendingApproval.reason,
+        '',
+        'A human was asked to auto-apply or apply this action manually.',
+      ].join('\n');
+    }
+
+    const finishedAt = new Date().toISOString();
+    const totals = stages.reduce(
+      (acc, s) => ({
+        agentCalls: acc.agentCalls + (s.skipped ? 0 : 1),
+        inputTokens: acc.inputTokens + s.record.inputTokens,
+        outputTokens: acc.outputTokens + s.record.outputTokens,
+        totalTokens: acc.totalTokens + s.record.totalTokens,
+        latencyMs: acc.latencyMs + s.record.latencyMs,
+      }),
+      { agentCalls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, latencyMs: 0 },
+    );
+
+    const reportPath = join(artifactsDir, 'FINAL.md');
+    const report: RunReport = {
+      runId,
+      task,
+      mode: this.config.mode,
+      startedAt,
+      finishedAt,
+      stages,
+      finalReport,
+      totals,
+      incidents,
+      artifactsDir,
+      reportPath,
+      pendingApproval,
+    };
+
+    await writeFile(reportPath, renderReport(report), 'utf8');
+    await writeFile(join(artifactsDir, 'run.json'), JSON.stringify(report, null, 2), 'utf8');
+
+    this.logger.success(`run ${runId} finished`, totals);
+    return report;
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Modes                                                                    */
+  /* ------------------------------------------------------------------------ */
+
+  private async runSingle(
+    task: string,
+    signal: AbortSignal,
+    invoke: InvokeAgent,
+    push: PushStage,
+    priorContext?: string,
+  ): Promise<string> {
+    const roleId = this.config.singleAgent;
+    const role = this.requireRole(roleId);
+    const record = await invoke(roleId, this.singleBrief(task, priorContext), undefined, signal);
+    await push({ role: roleId, title: role.title, record });
+    return record.output;
+  }
+
+  private async runMulti(
+    task: string,
+    signal: AbortSignal,
+    invoke: InvokeAgent,
+    push: PushStage,
+    stages: StageResult[],
+    incidents: string[],
+    priorContext?: string,
+  ): Promise<string> {
+    let plan: CeoPlan | null = null;
+    let firstOutput = '';
+
+    for (const [index, roleId] of this.config.workflowOrder.entries()) {
+      const role = this.config.roles[roleId];
+      if (!role || role.enabled === false) continue;
+
+      // Preserve the classic conditional researcher: it only runs when the
+      // planning stage declared an external unknown.
+      if (roleId === 'researcher' && plan && !plan.needsResearch) {
+        stages.push({
+          role: roleId,
+          title: role.title,
+          record: emptyRecord(roleId, this.config),
+          skipped: 'the planning stage declared no external unknown to resolve',
+        });
+        this.logger.info('researcher skipped - no external unknown declared');
+        continue;
+      }
+
+      const brief = this.multiBrief(roleId, index, task, plan, stages, priorContext);
+      const context = index === 0 ? undefined : this.collectContext(stages, role);
+
+      let record: AgentRunRecord;
+      try {
+        record = await invoke(roleId, brief, context, signal);
+      } catch (error) {
+        const incident = describeFailure(roleId, error);
+        incidents.push(incident);
+        this.logger.warn(incident);
+        stages.push({
+          role: roleId,
+          title: role.title,
+          record: emptyRecord(roleId, this.config),
+          skipped: incident,
+        });
+        continue;
+      }
+
+      await push({ role: roleId, title: role.title, record });
+
+      // A blocked side effect pauses the whole pipeline: continuing would let
+      // later stages report success while the real action is still unapplied.
+      if (record.pendingApproval) {
+        this.logger.info(`${roleId} stopped on a pending human action; pausing pipeline`);
+        return record.output;
+      }
+
+      if (index === 0) {
+        firstOutput = record.output;
+        plan = parseCeoPlan(record.output);
+        if (plan.action !== 'build') {
+          this.logger.info(`first stage chose ACTION: ${plan.action}; stopping pipeline`);
+          return firstOutput;
+        }
+      }
+    }
+
+    const finalId = this.config.finalAgent;
+    if (finalId) {
+      const finalRole = this.config.roles[finalId];
+      if (finalRole && finalRole.enabled !== false) {
+        try {
+          const record = await invoke(
+            finalId,
+            this.finalBrief(finalRole),
+            this.collectContext(stages, finalRole),
+            signal,
+          );
+          await push({ role: finalId, title: `${finalRole.title} (final)`, record });
+          return record.output;
+        } catch (error) {
+          const incident = describeFailure(finalId, error);
+          incidents.push(incident);
+          this.logger.warn(incident);
+        }
+      }
+    }
+
+    const last = [...stages].reverse().find((stage) => !stage.skipped);
+    return last?.record.output ?? firstOutput;
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Briefs                                                                   */
+  /* ------------------------------------------------------------------------ */
+
+  private singleBrief(task: string, context?: string): string {
+    const parts = [
+      'You are the single agent handling this task end to end. Do not delegate.',
+      `TASK:\n${task}`,
+      'Decide whether the user needs a direct answer, one clarifying question, or real work.',
+      'Use your tools when the task requires reading or changing the workspace, and verify the result before reporting.',
+    ];
+    if (context) {
+      parts.push(`PRIOR CONTEXT FROM EARLIER IN THIS SESSION:\n${context}\n\nKeep continuity with it; do not restate it verbatim.`);
+    }
+    return parts.join('\n\n');
+  }
+
+  private multiBrief(
+    roleId: RoleId,
+    index: number,
+    task: string,
+    plan: CeoPlan | null,
+    stages: StageResult[],
+    priorContext?: string,
+  ): string {
+    if (index === 0) {
+      if (roleId === 'ceo') return this.ceoBrief(task, priorContext);
+      const brief = [
+        'You are the first agent in a multi-agent pipeline.',
+        `TASK:\n${task}`,
+        'Produce the work product your role defines. If you emit a line `ACTION: answer` or `ACTION: clarify`, the pipeline stops after you.',
+      ].join('\n\n');
+      return priorContext ? `${brief}\n\nPRIOR CONTEXT FROM EARLIER IN THIS SESSION:\n${priorContext}` : brief;
+    }
+
+    switch (roleId) {
+      case 'researcher':
+        return plan?.researchBrief ?? this.genericStageBrief(roleId);
+      case 'cto':
+        return plan?.engineeringBrief ?? this.genericStageBrief(roleId);
+      case 'senior_engineer':
+        return plan
+          ? buildEngineerBrief(plan, this.latestOutput(stages, 'cto'))
+          : this.genericStageBrief(roleId);
+      case 'qa_reviewer':
+        return this.qaBrief();
+      default:
+        return this.genericStageBrief(roleId);
+    }
+  }
+
+  private genericStageBrief(roleId: RoleId): string {
+    return [
+      `You are the "${roleId}" stage in a multi-agent workflow.`,
+      'Do your part using the context from the previous stages. Use your tools when the task requires reading or changing the workspace.',
+      'Produce your work product in the structure your role prompt defines. Do not restate the task.',
+    ].join('\n');
+  }
+
+  private ceoBrief(task: string, priorContext?: string): string {
+    const priorSection = priorContext
+      ? `\n\nPRIOR CONTEXT FROM EARLIER IN THIS SESSION:\n${priorContext}\n\nKeep continuity with it; do not restate it verbatim.`
+      : '';
+    return [
+      `TASK FROM THE BOARD:\n${task}`,
+      '',
+      'First decide what the board actually needs. Emit exactly one machine-readable line:',
+      '`ACTION: build` for real work that must be produced,',
+      '`ACTION: answer` when this is a question you can answer from the task text,',
+      '`ACTION: clarify` when the request is too vague to act on without guessing.',
+      'If ACTION is answer or clarify, stop after the decision and reply; do not invent work.',
+      '',
+      'For ACTION: build, produce the plan. In DELEGATION, the next engineering stage must receive a concrete brief.',
+      'Set the Researcher to work ONLY if the plan depends on a fact you cannot verify from',
+      'the task text itself. End DELEGATION with one machine-readable line exactly in this form:',
+      '`RESEARCH: yes` or `RESEARCH: no`',
+      'followed by `RESEARCH-Q: <the single question to resolve>` when yes.',
+      priorSection,
+    ].join('\n');
+  }
+
+  private qaBrief(): string {
+    return [
+      'Audit the delivered artifact against the success criteria and the preceding plan.',
+      'Read the actual files in the workspace and run the actual verification commands. Do not trust the log.',
+      'Workspace contents are the ground truth.',
+    ].join(' ');
+  }
+
+  private finalBrief(role: RoleConfig): string {
+    if (role.id === 'ceo') return this.boardFinalBrief();
+    return [
+      'All workflow stages are complete. Write the final response for the user.',
+      'Summarize what was delivered, where it is, what was verified, and any open issues.',
+      'Do not start new work. Do not invent results.',
+      'Use the output structure your role prompt defines.',
+    ].join('\n');
+  }
+
+  private boardFinalBrief(): string {
+    return [
+      'The company has completed the work. Write the final board report.',
+      'Use these sections exactly:',
+      '### WHAT SHIPPED',
+      '### EVIDENCE',
+      '### COST',
+      '### OPEN ISSUES',
+      '### NEXT',
+      'Be blunt. If QA returned FAIL, say so in the first line of WHAT SHIPPED and state the gap.',
+      'Do not add praise or filler. The board reads only this report.',
+    ].join('\n');
+  }
+
+  /* ------------------------------------------------------------------------ */
+  /* Context & diagnostics                                                    */
+  /* ------------------------------------------------------------------------ */
+
+  private collectContext(stages: StageResult[], role: RoleConfig): string {
+    const outputs = stages
+      .filter((stage) => !stage.skipped && stage.record.output.trim().length > 0)
+      .map((stage) => `## ${stage.title} (${stage.role})\n${stage.record.output}`);
+    return clamp(outputs.join('\n\n'), contextBudgetFor(role));
+  }
+
+  private latestOutput(stages: StageResult[], roleId: RoleId): string {
+    const stage = [...stages].reverse().find((s) => s.role === roleId && !s.skipped);
+    return stage?.record.output ?? '';
+  }
+
+  private requireRole(roleId: RoleId): RoleConfig {
+    const role = this.config.roles[roleId];
+    if (!role) throw new Error(`Agent "${roleId}" is not defined in the config`);
+    return role;
+  }
+
+  private activeAgentIds(): RoleId[] {
+    const ids =
+      this.config.mode === 'single'
+        ? [this.config.singleAgent]
+        : [
+            ...this.config.workflowOrder,
+            ...(this.config.finalAgent ? [this.config.finalAgent] : []),
+          ];
+    return [...new Set(ids)];
+  }
+
+  private logProviders(): void {
+    for (const roleId of this.activeAgentIds()) {
+      const role = this.config.roles[roleId];
+      if (!role) continue;
+      const chain = this.factory
+        .describeChain([role.provider, ...role.fallback])
+        .map((p) => `${p.id}${p.configured ? '' : '(no key)'}`)
+        .join(' -> ');
+      this.logger.debug(`routing ${roleId}: ${chain}`);
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Plan parsing                                                               */
+/* -------------------------------------------------------------------------- */
+
+interface CeoPlan {
+  /** What the first stage decided this request actually needs. */
+  action: 'build' | 'answer' | 'clarify';
+  needsResearch: boolean;
+  researchBrief: string;
+  engineeringBrief: string;
+  successCriteria: string;
+}
+
+export function parseCeoPlan(output: string): CeoPlan {
+  const actionLine = output.match(/ACTION\s*:\s*(build|answer|clarify)/i);
+  const action = (actionLine?.[1]?.toLowerCase() ?? 'build') as CeoPlan['action'];
+
+  const researchLine = output.match(/RESEARCH\s*:\s*(yes|no)/i);
+  const needsResearch = action === 'build' && researchLine?.[1]?.toLowerCase() === 'yes';
+
+  const questionMatch = output.match(/RESEARCH-Q\s*:\s*(.+)/i);
+  const question = questionMatch?.[1]?.trim();
+
+  const delegation = extractSection(output, 'DELEGATION');
+  const successCriteria = extractSection(output, 'SUCCESS CRITERIA') || 'No explicit criteria provided by the planning agent.';
+
+  // Prefer the JSON-ish table row for the CTO if present, else the whole delegation.
+  const ctoRow = delegation
+    .split('\n')
+    .find((line) => /\|\s*(cto|chief technology officer)\s*\|/i.test(line));
+
+  const engineeringBrief = [
+    'The planning stage delegated the following engineering work. Produce the technical plan.',
+    ctoRow ? `\nDELEGATED ROW: ${ctoRow.trim()}` : '',
+    `\nFULL DELEGATION:\n${delegation || output}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return {
+    action,
+    needsResearch: needsResearch && Boolean(question || delegation),
+    researchBrief:
+      question ??
+      'Identify the external facts this plan depends on that are not stated in the task, and what would falsify each.',
+    engineeringBrief,
+    successCriteria,
+  };
+}
+
+function buildEngineerBrief(plan: CeoPlan, ctoOutput: string): string {
+  const tasks = extractSection(ctoOutput, 'TASK BREAKDOWN');
+  return [
+    'Implement the task breakdown below in the workspace using your tools.',
+    'Start with T1 and work in order. Write complete files, then run each "Done when" command.',
+    'If a task is blocked, implement the closest correct version and log it under DEVIATIONS.',
+    '',
+    `## TASKS\n${tasks || ctoOutput}`,
+    '',
+    `## SUCCESS CRITERIA (must hold)\n${plan.successCriteria}`,
+  ].join('\n');
+}
+
+/* -------------------------------------------------------------------------- */
+/* Markdown helpers                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** Pull the body of a `### SECTION` block, stopping at the next heading. */
+export function extractSection(markdown: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^#{2,4}\\s*${escaped}\\s*$`, 'im');
+  const match = re.exec(markdown);
+  if (!match) return '';
+
+  const start = match.index + match[0].length;
+  const rest = markdown.slice(start);
+  const nextHeading = rest.search(/^#{2,4}\s+\S/m);
+  return (nextHeading === -1 ? rest : rest.slice(0, nextHeading)).trim();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rendering                                                                  */
+/* -------------------------------------------------------------------------- */
+
+function makeRunId(): string {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${stamp}-${rand}`;
+}
+
+function emptyRecord(role: RoleId, config: CompanyConfig): AgentRunRecord {
+  return {
+    role,
+    title: config.roles[role]?.title ?? role,
+    model: '-',
+    provider: '-',
+    providerTrail: [],
+    attempts: 0,
+    latencyMs: 0,
+    toolRounds: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    finishReason: 'skipped',
+    tools: [],
+    skills: [],
+    output: '',
+    pendingApproval: null,
+  };
+}
+
+function renderStage(stage: StageResult): string {
+  const { record } = stage;
+  const meta = [
+    `- role: ${stage.title} (${stage.role})`,
+    `- provider/model: ${record.provider} / ${record.model}`,
+    `- tokens: in ${record.inputTokens} · out ${record.outputTokens} · total ${record.totalTokens}`,
+    `- latency: ${record.latencyMs}ms · tool rounds: ${record.toolRounds} · attempts: ${record.attempts}`,
+    `- finish: ${record.finishReason}`,
+    `- skills: ${record.skills.length > 0 ? record.skills.join(', ') : 'none'}`,
+  ].join('\n');
+
+  const tools =
+    record.tools.length > 0
+      ? `\n## TOOL TRACE\n${record.tools
+          .map((t) => `- ${t.ok ? 'OK ' : 'ERR'} ${t.name} ${JSON.stringify(t.args).slice(0, 160)}`)
+          .join('\n')}`
+      : '';
+
+  const skipped = stage.skipped ? `\n> SKIPPED: ${stage.skipped}` : '';
+  return `# ${stage.title}\n\n${meta}${skipped}${tools}\n\n---\n\n${record.output || '(no output)'}\n`;
+}
+
+function renderReport(report: RunReport): string {
+  const header = [
+    `# RUN ${report.runId}`,
+    '',
+    `- mode: ${report.mode}`,
+    `- started: ${report.startedAt}`,
+    `- finished: ${report.finishedAt}`,
+    `- agent calls: ${report.totals.agentCalls}`,
+    `- tokens: ${report.totals.inputTokens} in / ${report.totals.outputTokens} out / ${report.totals.totalTokens} total`,
+    `- wall clock (sum of stages): ${report.totals.latencyMs}ms`,
+  ].join('\n');
+
+  const stageTable = [
+    '## STAGE LEDGER',
+    '',
+    '| # | Role | Provider | Model | Tokens | ms | Status |',
+    '|---|------|----------|-------|--------|----|--------|',
+    ...report.stages.map((s, i) => {
+      const status = s.skipped ? 'SKIPPED' : s.record.finishReason === 'error' ? 'ERROR' : 'OK';
+      return `| ${i + 1} | ${s.role} | ${s.record.provider} | ${s.record.model} | ${s.record.totalTokens} | ${s.record.latencyMs} | ${status} |`;
+    }),
+  ].join('\n');
+
+  const incidents = report.incidents.length
+    ? `\n## INCIDENTS\n${report.incidents.map((i) => `- ${i}`).join('\n')}\n`
+    : '';
+
+  return `${header}\n\n${stageTable}\n${incidents}\n---\n\n${report.finalReport}\n`;
+}
+
+function describeFailure(where: string, error: unknown): string {
+  if (error instanceof ProviderChainError) {
+    const first = error.failures[0];
+    return `${where}: all providers failed (${error.failures.length} tried); first: ${first?.provider} — ${first?.error.message.slice(0, 200)}`;
+  }
+  return `${where}: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/** Exported for tests and diagnostics. */
+export { extractJson };
