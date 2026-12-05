@@ -35,28 +35,49 @@ const KNOWN_ROLES = new Set([
   'qa_reviewer',
   'orchestrator',
   'company',
-  'atma',
+  'tapplack',
 ]);
 
 export type LogSink = (line: string) => void;
+
+/**
+ * Shared terminal switch. When the TUI owns the viewport it turns the direct
+ * terminal stream off, so log lines flow only through sinks (into the
+ * viewport) instead of scrolling over it. Children share the same object.
+ */
+export interface LoggerControl {
+  terminal: boolean;
+}
 
 export class Logger {
   private level: LogLevel;
   private readonly scope: string;
   private sinks: LogSink[];
+  private readonly control: LoggerControl;
 
-  constructor(scope = 'atma', level: LogLevel = 'info', sinks: LogSink[] = []) {
+  constructor(
+    scope = 'tapplack',
+    level: LogLevel = 'info',
+    sinks: LogSink[] = [],
+    control: LoggerControl = { terminal: true },
+  ) {
     this.scope = scope;
     this.level = level;
     this.sinks = sinks;
+    this.control = control;
   }
 
   setLevel(level: LogLevel): void {
     this.level = level;
   }
 
+  /** Enable/disable writing log lines straight to stdout/stderr. */
+  setTerminalOutput(enabled: boolean): void {
+    this.control.terminal = enabled;
+  }
+
   child(scope: string): Logger {
-    return new Logger(`${this.scope}:${scope}`, this.level, this.sinks);
+    return new Logger(`${this.scope}:${scope}`, this.level, this.sinks, this.control);
   }
 
   addSink(sink: LogSink): void {
@@ -108,7 +129,7 @@ export class Logger {
     const coloredLine = `${paint(time, 'dim')} ${levelBadge(level)} ${scopeBadge} ${coloredMessage}${coloredMeta}`;
 
     const stream = level === 'error' || level === 'warn' ? process.stderr : process.stdout;
-    stream.write(`${coloredLine}\n`);
+    if (this.control.terminal) stream.write(`${coloredLine}\n`);
     for (const sink of this.sinks) sink(plainLine);
   }
 }
@@ -130,4 +151,4 @@ function safeStringify(value: unknown): string {
   }
 }
 
-export const rootLogger = new Logger('atma', 'info');
+export const rootLogger = new Logger('tapplack', 'info');

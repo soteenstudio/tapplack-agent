@@ -70,8 +70,8 @@ const ROLE_STYLES: Record<string, RoleStyle> = {
   senior_engineer: { label: 'SENIOR_ENGINEER', tone: 'green' },
   qa_reviewer: { label: 'QA_REVIEWER', tone: 'yellow' },
   orchestrator: { label: 'ORCHESTRATOR', tone: 'white' },
-  company: { label: 'ATMA', tone: 'brightMagenta' },
-  atma: { label: 'ATMA', tone: 'brightMagenta' },
+  company: { label: 'TAPPLACK', tone: 'brightMagenta' },
+  tapplack: { label: 'TAPPLACK', tone: 'brightMagenta' },
 };
 
 export function colorEnabled(): boolean {
@@ -84,8 +84,8 @@ export function colorEnabled(): boolean {
 }
 
 export function unicodeEnabled(): boolean {
-  if (process.env['ATMA_ASCII'] === '1') return false;
-  if (process.env['ATMA_UNICODE'] === '1') return true;
+  if (process.env['TAPPLACK_ASCII'] === '1') return false;
+  if (process.env['TAPPLACK_UNICODE'] === '1') return true;
   if (!process.stdout.isTTY) return false;
   if (process.env['TERM'] === 'dumb') return false;
   if (process.platform === 'win32') {
@@ -334,22 +334,22 @@ function splitVisible(text: string, width: number): [string, string] {
 }
 
 const BANNER_UNICODE = [
-  ' █████╗ ████████╗███╗   ███╗ █████╗ ',
-  '██╔══██╗╚══██╔══╝████╗ ████║██╔══██╗',
-  '███████║   ██║   ██╔████╔██║███████║',
-  '██╔══██║   ██║   ██║╚██╔╝██║██╔══██║',
-  '██║  ██║   ██║   ██║ ╚═╝ ██║██║  ██║',
-  '╚═╝  ╚═╝   ╚═╝   ╚═╝     ╚═╝╚═╝  ╚═╝',
-  '          A G E N T',
+  '████████╗ █████╗ ██████╗ ██████╗ ██╗      █████╗  ██████╗██╗  ██╗',
+  '╚══██╔══╝██╔══██╗██╔══██╗██╔══██╗██║     ██╔══██╗██╔════╝██║ ██╔╝',
+  '   ██║   ███████║██████╔╝██████╔╝██║     ███████║██║     █████╔╝ ',
+  '   ██║   ██╔══██║██╔═══╝ ██╔═══╝ ██║     ██╔══██║██║     ██╔═██╗ ',
+  '   ██║   ██║  ██║██║     ██║     ███████╗██║  ██║╚██████╗██║  ██╗',
+  '   ╚═╝   ╚═╝  ╚═╝╚═╝     ╚═╝     ╚══════╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝',
+  '                        A G E N T',
 ];
 
 const BANNER_ASCII = [
-  '    _   _____ __  __   _      _    ____ _____ _   _ _____ ',
-  '   / \\ |_   _|  \\/  | / \\    / \\  / ___| ____| \\ | |_   _|',
-  '  / _ \\  | | | |\\/| |/ _ \\  / _ \\| |  _|  _| |  \\| | | | ',
-  ' / ___ \\ | | | |  | / ___ \\/ ___ \\ |_| | |___| |\\  | | | ',
-  '/_/   \\_\\|_| |_|  |_/_/   \\_\\_/   \\_\\____|_____|_| \\_| |_|',
-  '                    A G E N T',
+  ' _____  _    ____  ____  _     _    ____ _  __ ',
+  '|_   _|/ \\  |  _ \\|  _ \\| |   / \\  / ___| |/ / ',
+  '  | | / _ \\ | |_) | |_) | |  / _ \\| |   | \' /  ',
+  '  | |/ ___ \\|  __/|  __/| |_/ ___ \\ |___| . \\  ',
+  '  |_/_/   \\_\\_|   |_|   |____/_/   \\_\\____|_|\\_\\ ',
+  '                   A G E N T',
 ];
 
 export function banner(): string {

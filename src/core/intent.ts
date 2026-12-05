@@ -8,7 +8,7 @@
  *
  * Categories:
  *   chat     — greetings, thanks, pings, "test"
- *   meta     — questions about Atma itself, commands, setup
+ *   meta     — questions about Tapplack itself, commands, setup
  *   question — an informational question answerable in one call
  *   vague    — too underspecified to act on without guessing
  *   task     — a concrete request that should run the full workflow
@@ -124,8 +124,8 @@ const META_PATTERNS = [
   /\bwhat can you do\b/,
   /\bwhat are you\b/,
   /\bwho are you\b/,
-  /\bwhat is atma\b/,
-  /\batma itu apa\b/,
+  /\bwhat is tapplack\b/,
+  /\btapplack itu apa\b/,
   /\bhow (do|can) i use\b/,
   /\bhow to use\b/,
   /\bcara (pakai|menggunakan|memakai|install)\b/,
@@ -141,7 +141,7 @@ const META_PATTERNS = [
 ];
 
 const META_EXACT = new Set([
-  'atma',
+  'tapplack',
   'help',
   'bantuan',
   'status',
@@ -171,7 +171,7 @@ const META_SHORT_WORDS = new Set([
 ]);
 
 const META_FILLER = new Set([
-  'atma',
+  'tapplack',
   'please',
   'tolong',
   'apa',
@@ -390,7 +390,7 @@ export function classifyIntent(input: string): IntentResult {
       kind: 'meta',
       language,
       confidence: 0.92,
-      reason: 'question about Atma, its commands, or setup',
+      reason: 'question about Tapplack, its commands, or setup',
       normalized,
     };
   }

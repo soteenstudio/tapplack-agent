@@ -148,7 +148,7 @@ export class ProviderFactory {
           ...(providerConfig.id === 'openrouter'
             ? {
                 defaultHeaders: {
-                  'HTTP-Referer': 'https://github.com/atma-agent/atma',
+                  'HTTP-Referer': 'https://github.com/tapplack-agent/tapplack',
                   'X-Title': this.config.name,
                 },
               }

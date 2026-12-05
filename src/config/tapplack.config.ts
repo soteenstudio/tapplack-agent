@@ -1,9 +1,9 @@
 /**
- * Global Atma Agent configuration.
+ * Global Tapplack Agent configuration.
  *
  * The JSON file is the primary source of settings; environment variables are
  * optional overrides layered on top by `env.ts`. The file lives outside any
- * project so a single `atma` install can be used from any workspace.
+ * project so a single `tapplack` install can be used from any workspace.
  */
 
 import {
@@ -25,9 +25,9 @@ import type {
   ToolName,
 } from '../types.js';
 
-export const ATMA_CONFIG_ENV = 'ATMA_CONFIG';
-export const ATMA_CONFIG_FILENAME = 'config.json';
-export const ATMA_HOME_DIRNAME = '.atma';
+export const TAPPLACK_CONFIG_ENV = 'TAPPLACK_CONFIG';
+export const TAPPLACK_CONFIG_FILENAME = 'config.json';
+export const TAPPLACK_HOME_DIRNAME = '.tapplack';
 
 export const PROVIDER_IDS = [
   'gemini',
@@ -74,13 +74,13 @@ export const DEFAULT_WORKFLOW_ORDER: readonly RoleId[] = [
 
 const LOG_LEVELS: RuntimeConfig['logLevel'][] = ['debug', 'info', 'warn', 'error', 'silent'];
 
-export interface AtmaProviderSettings {
+export interface TapplackProviderSettings {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
 }
 
-export interface AtmaAgentSettings {
+export interface TapplackAgentSettings {
   title?: string;
   division?: string;
   provider?: ProviderId;
@@ -116,7 +116,7 @@ export interface AtmaAgentSettings {
  * A skill can be declared inline (`instructions`), pointed at a file/directory
  * (`path`, resolved by the loader), or discovered from a skills directory.
  */
-export interface AtmaSkillSettings {
+export interface TapplackSkillSettings {
   name?: string;
   description?: string;
   instructions?: string;
@@ -125,10 +125,10 @@ export interface AtmaSkillSettings {
   enabled?: boolean;
 }
 
-/** @deprecated use {@link AtmaAgentSettings}. */
-export type AtmaRoleSettings = AtmaAgentSettings;
+/** @deprecated use {@link TapplackAgentSettings}. */
+export type TapplackRoleSettings = TapplackAgentSettings;
 
-export interface AtmaGlobalConfig {
+export interface TapplackGlobalConfig {
   version: number;
   /** `single` is the default; `multi` must be enabled explicitly. */
   mode: AgentMode;
@@ -143,18 +143,18 @@ export interface AtmaGlobalConfig {
   };
   defaultProvider: ProviderId;
   runtime: RuntimeConfig;
-  providers: Record<string, AtmaProviderSettings>;
+  providers: Record<string, TapplackProviderSettings>;
   /** Arbitrary agent definitions. Ids are not restricted to built-ins. */
-  agents: Record<string, AtmaAgentSettings>;
+  agents: Record<string, TapplackAgentSettings>;
   /** Named skill registry (inline, file-backed, or discovered). */
-  skills: Record<string, AtmaSkillSettings>;
+  skills: Record<string, TapplackSkillSettings>;
   /** Order of the multi-agent pipeline. */
   workflowOrder: RoleId[];
 }
 
-export interface LoadedAtmaConfig {
+export interface LoadedTapplackConfig {
   path: string;
-  config: AtmaGlobalConfig;
+  config: TapplackGlobalConfig;
   created: boolean;
   mtimeMs: number;
 }
@@ -175,14 +175,14 @@ const MISSION =
   'tokens that still produce verifiable output.';
 
 /** Default template written on first run. No secrets are included. */
-export function createDefaultConfig(): AtmaGlobalConfig {
+export function createDefaultConfig(): TapplackGlobalConfig {
   return {
     version: 1,
     mode: 'single',
     singleAgent: 'assistant',
     finalAgent: 'ceo',
     company: {
-      name: 'Atma Agent',
+      name: 'Tapplack Agent',
       tagline: 'Autonomous software delivery, orchestrated from your terminal.',
       mission: MISSION,
     },
@@ -241,7 +241,7 @@ export function createDefaultConfig(): AtmaGlobalConfig {
     },
     agents: {
       assistant: {
-        title: 'Atma Assistant',
+        title: 'Tapplack Assistant',
         division: 'General',
         provider: 'gemini',
         fallback: ['anthropic', 'openrouter', 'groq', 'ollama'],
@@ -344,12 +344,12 @@ export function expandHome(path: string): string {
   return resolve(trimmed);
 }
 
-/** `~/.atma/config.json`, or `$ATMA_CONFIG` when set. */
-export function getAtmaConfigPath(): string {
-  const override = process.env[ATMA_CONFIG_ENV]?.trim();
+/** `~/.tapplack/config.json`, or `$TAPPLACK_CONFIG` when set. */
+export function getTapplackConfigPath(): string {
+  const override = process.env[TAPPLACK_CONFIG_ENV]?.trim();
   return override && override.length > 0
     ? expandHome(override)
-    : join(homedir(), ATMA_HOME_DIRNAME, ATMA_CONFIG_FILENAME);
+    : join(homedir(), TAPPLACK_HOME_DIRNAME, TAPPLACK_CONFIG_FILENAME);
 }
 
 export function isProviderId(value: unknown): value is ProviderId {
@@ -390,7 +390,7 @@ export function isLogLevel(value: unknown): value is RuntimeConfig['logLevel'] {
   return typeof value === 'string' && (LOG_LEVELS as readonly string[]).includes(value);
 }
 
-let cache: { path: string; mtimeMs: number; config: AtmaGlobalConfig } | null = null;
+let cache: { path: string; mtimeMs: number; config: TapplackGlobalConfig } | null = null;
 let envCache: { path: string; mtimeMs: number; values: Map<string, string> } | null = null;
 
 /**
@@ -399,13 +399,13 @@ let envCache: { path: string; mtimeMs: number; values: Map<string, string> } | n
  * Pass `fresh: true` after writing/editing the file to bypass the in-process
  * cache. Invalid JSON is never silently replaced.
  */
-export function loadAtmaConfig(options: { create?: boolean; fresh?: boolean } = {}): LoadedAtmaConfig {
-  const path = getAtmaConfigPath();
+export function loadTapplackConfig(options: { create?: boolean; fresh?: boolean } = {}): LoadedTapplackConfig {
+  const path = getTapplackConfigPath();
   const create = options.create !== false;
 
   if (!existsSync(path)) {
     if (!create) {
-      throw new ConfigError(`Atma config not found at ${path}`, path);
+      throw new ConfigError(`Tapplack config not found at ${path}`, path);
     }
     writeConfigFile(path, createDefaultConfig());
     const loaded = readConfig(path);
@@ -426,7 +426,7 @@ export function loadAtmaConfig(options: { create?: boolean; fresh?: boolean } = 
 }
 
 /** Save the full config atomically with restrictive permissions on POSIX. */
-export function saveAtmaConfig(config: AtmaGlobalConfig, path = getAtmaConfigPath()): void {
+export function saveTapplackConfig(config: TapplackGlobalConfig, path = getTapplackConfigPath()): void {
   writeConfigFile(path, normalizeConfig(config));
   const stat = statSync(path);
   cache = { path, mtimeMs: stat.mtimeMs, config: normalizeConfig(config) };
@@ -434,16 +434,16 @@ export function saveAtmaConfig(config: AtmaGlobalConfig, path = getAtmaConfigPat
 }
 
 /** Replace the file with a clean default template (used by `config init --force`). */
-export function resetAtmaConfig(path = getAtmaConfigPath()): void {
-  saveAtmaConfig(createDefaultConfig(), path);
+export function resetTapplackConfig(path = getTapplackConfigPath()): void {
+  saveTapplackConfig(createDefaultConfig(), path);
 }
 
 /**
  * Look up an env-style key (`GEMINI_API_KEY`, `ROLE_CEO_PROVIDER`, …) from the
  * global JSON config. Returns `undefined` when the value is absent/empty.
  */
-export function getAtmaEnvValue(key: string): string | undefined {
-  const loaded = loadAtmaConfig();
+export function getTapplackEnvValue(key: string): string | undefined {
+  const loaded = loadTapplackConfig();
   if (
     !envCache ||
     envCache.path !== loaded.path ||
@@ -458,7 +458,7 @@ export function getAtmaEnvValue(key: string): string | undefined {
   return envCache.values.get(key);
 }
 
-function buildEnvMap(config: AtmaGlobalConfig): Map<string, string> {
+function buildEnvMap(config: TapplackGlobalConfig): Map<string, string> {
   const values = new Map<string, string>();
   const set = (key: string, value: string | undefined): void => {
     const trimmed = value?.trim();
@@ -468,10 +468,10 @@ function buildEnvMap(config: AtmaGlobalConfig): Map<string, string> {
   set('COMPANY_NAME', config.company.name);
   set('COMPANY_TAGLINE', config.company.tagline);
   set('COMPANY_MISSION', config.company.mission);
-  set('ATMA_MODE', config.mode);
-  set('ATMA_SINGLE_AGENT', config.singleAgent);
-  set('ATMA_FINAL_AGENT', config.finalAgent ?? '');
-  set('ATMA_WORKFLOW_ORDER', config.workflowOrder.join(','));
+  set('TAPPLACK_MODE', config.mode);
+  set('TAPPLACK_SINGLE_AGENT', config.singleAgent);
+  set('TAPPLACK_FINAL_AGENT', config.finalAgent ?? '');
+  set('TAPPLACK_WORKFLOW_ORDER', config.workflowOrder.join(','));
 
   const runtime = config.runtime;
   set('REQUEST_TIMEOUT_MS', String(runtime.requestTimeoutMs));
@@ -505,7 +505,7 @@ function buildEnvMap(config: AtmaGlobalConfig): Map<string, string> {
   return values;
 }
 
-function readConfig(path: string, knownMtime?: number): { path: string; config: AtmaGlobalConfig; mtimeMs: number } {
+function readConfig(path: string, knownMtime?: number): { path: string; config: TapplackGlobalConfig; mtimeMs: number } {
   let raw: unknown;
   try {
     const text = readFileSync(path, 'utf8').replace(/^\uFEFF/, '');
@@ -523,7 +523,7 @@ function readConfig(path: string, knownMtime?: number): { path: string; config: 
   return { path, config: normalizeConfig(raw), mtimeMs };
 }
 
-function writeConfigFile(path: string, config: AtmaGlobalConfig): void {
+function writeConfigFile(path: string, config: TapplackGlobalConfig): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tempPath = `${path}.${process.pid}.tmp`;
   const body = `${JSON.stringify(normalizeConfig(config), null, 2)}\n`;
@@ -531,7 +531,7 @@ function writeConfigFile(path: string, config: AtmaGlobalConfig): void {
   renameSync(tempPath, path);
 }
 
-function normalizeConfig(raw: unknown): AtmaGlobalConfig {
+function normalizeConfig(raw: unknown): TapplackGlobalConfig {
   const defaults = createDefaultConfig();
   const root = isRecord(raw) ? raw : {};
   const company = isRecord(root['company']) ? root['company'] : {};
@@ -544,11 +544,11 @@ function normalizeConfig(raw: unknown): AtmaGlobalConfig {
       ? root['roles']
       : {};
 
-  const normalizedProviders: Record<string, AtmaProviderSettings> = { ...defaults.providers };
+  const normalizedProviders: Record<string, TapplackProviderSettings> = { ...defaults.providers };
   for (const id of PROVIDER_IDS) {
     const base = defaults.providers[id] ?? {};
     const incoming = isRecord(providers[id]) ? providers[id] : {};
-    const merged: AtmaProviderSettings = { ...base };
+    const merged: TapplackProviderSettings = { ...base };
     if (typeof incoming['apiKey'] === 'string') merged.apiKey = incoming['apiKey'].trim();
     if (typeof incoming['model'] === 'string') merged.model = incoming['model'].trim();
     if (typeof incoming['baseUrl'] === 'string') merged.baseUrl = incoming['baseUrl'].trim();
@@ -559,7 +559,7 @@ function normalizeConfig(raw: unknown): AtmaGlobalConfig {
     ? root['defaultProvider']
     : defaults.defaultProvider;
 
-  const normalizedAgents: Record<string, AtmaAgentSettings> = {};
+  const normalizedAgents: Record<string, TapplackAgentSettings> = {};
   for (const id of BUILT_IN_AGENT_IDS) {
     normalizedAgents[id] = { ...defaults.agents[id] };
   }
@@ -571,11 +571,11 @@ function normalizeConfig(raw: unknown): AtmaGlobalConfig {
   }
 
   const incomingSkills = isRecord(root['skills']) ? root['skills'] : {};
-  const normalizedSkills: Record<string, AtmaSkillSettings> = {};
+  const normalizedSkills: Record<string, TapplackSkillSettings> = {};
   for (const [id, skillRaw] of Object.entries(incomingSkills)) {
     if (!isSkillId(id)) continue;
     const incoming = isRecord(skillRaw) ? skillRaw : {};
-    const skill: AtmaSkillSettings = {};
+    const skill: TapplackSkillSettings = {};
     if (typeof incoming['name'] === 'string' && incoming['name'].trim()) {
       skill.name = incoming['name'].trim();
     }
@@ -664,11 +664,11 @@ function normalizeConfig(raw: unknown): AtmaGlobalConfig {
 
 function normalizeAgentSettings(
   id: string,
-  base: AtmaAgentSettings,
+  base: TapplackAgentSettings,
   incoming: Record<string, unknown>,
   defaultProvider: ProviderId,
-): AtmaAgentSettings {
-  const merged: AtmaAgentSettings = { ...base };
+): TapplackAgentSettings {
+  const merged: TapplackAgentSettings = { ...base };
 
   if (typeof incoming['title'] === 'string' && incoming['title'].trim()) {
     merged.title = incoming['title'].trim();
@@ -821,8 +821,8 @@ export function maskSecret(value: string | undefined): string {
 }
 
 /** Deep-clone the config with secrets replaced by a masked representation. */
-export function maskConfigSecrets(config: AtmaGlobalConfig): AtmaGlobalConfig {
-  const clone = JSON.parse(JSON.stringify(config)) as AtmaGlobalConfig;
+export function maskConfigSecrets(config: TapplackGlobalConfig): TapplackGlobalConfig {
+  const clone = JSON.parse(JSON.stringify(config)) as TapplackGlobalConfig;
   for (const provider of Object.values(clone.providers)) {
     if (provider.apiKey) provider.apiKey = maskSecret(provider.apiKey);
   }

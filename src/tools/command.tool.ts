@@ -388,9 +388,11 @@ function run(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       if (stdout.length < MAX_OUTPUT_CHARS * 2) stdout += chunk.toString('utf8');
+      ctx.onOutput?.('stdout', chunk.toString('utf8'));
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderr.length < MAX_OUTPUT_CHARS * 2) stderr += chunk.toString('utf8');
+      ctx.onOutput?.('stderr', chunk.toString('utf8'));
     });
 
     child.on('error', (error) => {

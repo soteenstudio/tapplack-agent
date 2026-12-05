@@ -31,6 +31,22 @@ import {
 } from '../src/skills/index.js';
 import { completeSlash, nearestSlashCommand, tokenizeCommandLine } from '../src/cli/slash.js';
 import { renderCodeBlock, renderDiff, summarizeAction } from '../src/cli/code.js';
+import {
+  ViewStore,
+  VIEW_ORDER,
+  TuiSession,
+  computeScrollWindow,
+  renderViewport,
+  renderFrame,
+  ViewportScreen,
+  Throttler,
+  resolveKey,
+  InputLine,
+  decodeKeys,
+  shouldShowBanner,
+  BANNER,
+} from '../src/cli/tui/index.js';
+import { stripAnsi } from '../src/ui/theme.js';
 import type { CompanyConfig, FileChange, RoleConfig, ToolContext } from '../src/types.js';
 
 let passed = 0;
@@ -62,6 +78,37 @@ function makeCtx(workspaceDir: string): ToolContext {
     signal: new AbortController().signal,
     log: () => {},
   };
+}
+
+/** Deterministic clock for exercising the throttler without real timers. */
+class FakeClock {
+  time = 0;
+  private seq = 1;
+  private timers: Array<{ id: number; at: number; fn: () => void }> = [];
+
+  now(): number {
+    return this.time;
+  }
+
+  setTimeout(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
+    const id = this.seq++;
+    this.timers.push({ id, at: this.time + ms, fn });
+    return id as unknown as ReturnType<typeof setTimeout>;
+  }
+
+  clearTimeout(handle: ReturnType<typeof setTimeout>): void {
+    const id = handle as unknown as number;
+    this.timers = this.timers.filter((timer) => timer.id !== id);
+  }
+
+  advance(ms: number): void {
+    this.time += ms;
+    const due = this.timers.filter((timer) => timer.at <= this.time).sort((a, b) => a.at - b.at);
+    for (const timer of due) {
+      this.timers = this.timers.filter((entry) => entry.id !== timer.id);
+      timer.fn();
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -210,7 +257,7 @@ async function main(): Promise<void> {
 
   if (process.platform === 'win32') {
     const comspec = process.env['ComSpec'] || 'cmd.exe';
-    const spacedDir = join(tmpdir(), 'atma spaced cmd test');
+    const spacedDir = join(tmpdir(), 'tapplack spaced cmd test');
     await mkdir(spacedDir, { recursive: true });
     const spacedCmd = join(spacedDir, 'echoargs.cmd');
     await writeFile(spacedCmd, '@echo off\r\necho OK:%*\r\n', 'utf8');
@@ -484,7 +531,11 @@ async function main(): Promise<void> {
       if (failRound === 1) {
         return {
           text: '',
-          toolCalls: [{ id: 'f1', name: 'run_command', arguments: { command: 'node', args: ['-e', 'process.exit(2)'] } }],
+          toolCalls: [{
+            id: 'f1',
+            name: 'run_command',
+            arguments: { command: 'node', args: ['-e', 'console.error("boom-line"); process.exit(2)'] },
+          }],
           finishReason: 'tool_calls',
           usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
           model: 'stub-model',
@@ -505,12 +556,14 @@ async function main(): Promise<void> {
     },
     describeChain: () => [],
   };
+  const toolChunks: Array<{ stream: string; chunk: string }> = [];
   const failAgent = new Agent(config.roles.senior_engineer, {
     company: config,
     factory: failFactory as never,
     runtime: { ...config.runtime, workspaceDir: workspace, maxToolRounds: 4 },
     logger,
     tools: registry,
+    onToolOutput: (stream, chunk) => toolChunks.push({ stream, chunk }),
   });
   const failRecord = await failAgent.invoke({ brief: 'Run node and recover from any failure.' });
   check(
@@ -523,6 +576,11 @@ async function main(): Promise<void> {
   check('failed command produced a temp error log path', typeof failLogPath === 'string' && failLogPath.length > 0, String(failLogPath));
   check('temp error log exists on disk with exit detail', failLogText.includes('exit=2'), failLogText.slice(0, 120));
   check('agent loop saw the error log path and continued', sawErrorLogRef && failRecord.output.includes('Recovered'), failRecord.output);
+  check(
+    'live command output reaches the onToolOutput hook',
+    toolChunks.some((chunk) => chunk.stream === 'stderr' && chunk.chunk.includes('boom-line')),
+    JSON.stringify(toolChunks).slice(0, 160),
+  );
 
   // A timed-out command must likewise be logged and returned to the loop.
   let timeoutRound = 0;
@@ -575,8 +633,323 @@ async function main(): Promise<void> {
     timeoutRecord.output,
   );
 
+  process.stdout.write('\nTUI: view state, throttling, and layout\n');
+  {
+    const store = new ViewStore({ now: () => 1_000, autoView: true });
+    store.beginExecution('npm install --save-dev eslint prettier', 'assistant');
+    check(
+      'beginExecution auto-switches to the execution view',
+      store.state.view === 'execution' && store.state.execution.active,
+      store.state.view,
+    );
+    check(
+      'execution records the label and agent',
+      store.state.execution.label.startsWith('npm install') && store.state.execution.agent === 'assistant',
+      store.state.execution.label,
+    );
+    store.openApproval({ agentId: 'assistant', tool: 'run_command', summary: 'git status', reason: 'review' });
+    check(
+      'openApproval auto-switches to the approval view',
+      store.state.view === 'approval' && store.state.approval.pending,
+      store.state.view,
+    );
+    store.resolveApproval();
+    check(
+      'resolveApproval clears pending and returns to main',
+      !store.state.approval.pending && store.state.view === 'main',
+      store.state.view,
+    );
+    store.setView('logs');
+    check('manual setView switches the page', store.state.view === 'logs', store.state.view);
+    store.cycleView(1);
+    const expectedNext = VIEW_ORDER[(VIEW_ORDER.indexOf('logs') + 1) % VIEW_ORDER.length];
+    check('cycleView advances to the next page', store.state.view === expectedNext, store.state.view);
+    store.cycleView(-1);
+    check('cycleView can go backwards', store.state.view === 'logs', store.state.view);
+    store.endExecution('failed', 1_234);
+    check(
+      'endExecution records an explicit phase and elapsed time',
+      store.state.execution.phase === 'failed' && store.state.execution.elapsedMs === 1_234,
+      `${store.state.execution.phase}/${store.state.execution.elapsedMs}`,
+    );
+
+    const manual = new ViewStore({ now: () => 1, autoView: false });
+    manual.beginExecution('x');
+    check('autoView=false keeps the manual page during execution', manual.state.view === 'main', manual.state.view);
+  }
+
+  {
+    const clock = new FakeClock();
+    let runs = 0;
+    const throttler = new Throttler(() => {
+      runs += 1;
+    }, 80, clock);
+    throttler.schedule();
+    throttler.schedule();
+    throttler.schedule();
+    clock.advance(0);
+    check('throttler coalesces a burst into one repaint', runs === 1, String(runs));
+    throttler.schedule();
+    throttler.schedule();
+    clock.advance(79);
+    check('throttler waits for the interval before repainting', runs === 1, String(runs));
+    clock.advance(1);
+    check('throttler repaints once per interval', runs === 2, String(runs));
+    throttler.flush();
+    check('throttler flush repaints immediately', runs === 3, String(runs));
+  }
+
+  {
+    // The store floors the cap at 10 so the viewport always has a usable buffer.
+    const store = new ViewStore({ now: () => 7, maxLogs: 10 });
+    for (let i = 0; i < 25; i += 1) store.pushLog('info', 'test', `line ${i}`);
+    check(
+      'log ring buffer trims to maxLogs and keeps the newest',
+      store.state.logs.length === 10 && store.state.logs[store.state.logs.length - 1]?.text === 'line 24',
+      `${store.state.logs.length}/${store.state.logs[store.state.logs.length - 1]?.text}`,
+    );
+    const splitter = new ViewStore({ now: () => 1 });
+    splitter.pushLog('warn', 'x', 'a\nb\n\nc');
+    check('pushLog splits multi-line output', splitter.state.logs.length === 3, String(splitter.state.logs.length));
+    store.addError('/tmp/tapplack/error.log', 'exit=1 boom', 'npm install');
+    check('addError records the temp file path', store.state.errors[0]?.path === '/tmp/tapplack/error.log');
+  }
+
+  {
+    const bottom = computeScrollWindow(100, 10, 0);
+    check('scroll window is pinned to the bottom by default', bottom.start === 90 && bottom.end === 100);
+    const up = computeScrollWindow(100, 10, 5);
+    check('scroll window moves up with the offset', up.start === 85 && up.end === 95);
+    const clamped = computeScrollWindow(100, 10, 999);
+    check('scroll window clamps to the oldest page', clamped.offset === 90 && clamped.start === 0 && clamped.end === 10);
+    const short = computeScrollWindow(3, 10, 0);
+    check('scroll window handles content shorter than the page', short.start === 0 && short.end === 3 && short.visible === 3);
+  }
+
+  {
+    const store = new ViewStore({ now: () => 5 });
+    store.beginExecution('npm install --save-dev eslint prettier', 'assistant');
+    store.pushLog('info', 'cmd', 'added 120 packages');
+    store.addError('/tmp/tapplack/error.log', 'exit=1 boom', 'npm install');
+    const lines = renderViewport(store.state, { width: 72, height: 12, now: 5_000 });
+    check('renderViewport returns exactly the requested height', lines.length === 12, String(lines.length));
+    check(
+      'renderViewport keeps every line within the requested width',
+      lines.every((line) => stripAnsi(line).length <= 72),
+      String(Math.max(...lines.map((line) => stripAnsi(line).length))),
+    );
+    const execText = lines.map(stripAnsi).join('\n');
+    check('execution view shows the running command', execText.includes('npm install'));
+    check('execution view shows the running phase', execText.toLowerCase().includes('running'));
+
+    store.endExecution('timeout', 4_200);
+    store.setView('logs');
+    const logLines = renderViewport(store.state, { width: 80, height: 12, now: 9_000 });
+    const logText = logLines.map(stripAnsi).join('\n');
+    check('logs view shows the temp error file path', logText.includes('/tmp/tapplack/error.log'));
+    check('logs view shows captured log entries', logText.includes('added 120 packages'));
+
+    store.setView('menu');
+    store.setMenuIndex(0);
+    const menuText = renderViewport(store.state, { width: 80, height: 10 }).map(stripAnsi).join('\n');
+    check('menu view lists every page', VIEW_ORDER.every((view) => menuText.toUpperCase().includes(view.toUpperCase())));
+  }
+
+  {
+    check('Tab requests a view cycle', resolveKey('\t', { view: 'main', menuIndex: 0 }).type === 'cycle');
+    const jump = resolveKey('1', { view: 'menu', menuIndex: 0 });
+    check('number keys jump to a page', jump.type === 'set-view' && jump.view === VIEW_ORDER[0]);
+    const select = resolveKey('\r', { view: 'menu', menuIndex: 2 });
+    check('Enter selects the highlighted menu page', select.type === 'menu-select');
+    const scroll = resolveKey('\x1b[A', { view: 'logs', menuIndex: 0 });
+    check('arrow up scrolls the log page', scroll.type === 'scroll' && scroll.delta > 0);
+    const menuMove = resolveKey('\x1b[B', { view: 'menu', menuIndex: 0 });
+    check('arrow down moves the menu selection', menuMove.type === 'menu-move' && menuMove.delta === 1);
+    check('q closes the panel', resolveKey('q', { view: 'menu', menuIndex: 0 }).type === 'close');
+  }
+
+  {
+    const chunks: string[] = [];
+    const tui = new TuiSession({
+      enabled: false,
+      out: (text) => chunks.push(text),
+      columns: () => 80,
+      rows: () => 24,
+      now: () => 0,
+    });
+    tui.beginExecution('node -e "..."', 'assistant');
+    tui.store.setView('execution');
+    tui.viewOnce();
+    check(
+      'session appends a snapshot when no TTY is available',
+      chunks.join('').includes('EXECUTION'),
+      chunks.join('').slice(0, 80),
+    );
+    tui.endExecution('done', 42);
+    check('session returns to the main view after completion', tui.store.state.view === 'main', tui.store.state.view);
+  }
+
+  process.stdout.write('\nFRAME: viewport sizing, input bar and screen sequences\n');
+  {
+    const store = new ViewStore({ now: () => 0 });
+    store.setPrompting(true);
+    store.setInput({ label: 'you \u203a ', value: 'task', cursor: 4, suggestions: [] });
+    store.pushOutput('TASK OVERVIEW\n  phase idle');
+    store.setProvider({ mode: 'single', agent: 'assistant', provider: 'gemini', model: 'gemini-2.5-flash', tokens: 12_300 });
+    const frame = renderFrame(store.state, { width: 80, height: 20, now: 0 });
+    check('renderFrame returns the full requested height', frame.lines.length === 20, String(frame.lines.length));
+    check('status bar shows provider and tokens', frame.lines[17]!.includes('gemini') && frame.lines[17]!.includes('12.3k'), frame.lines[17] ?? '');
+    check('input bar sits at height-2', frame.lines[18]!.includes('you \u203a '), frame.lines[18] ?? '');
+    check('hint row is the last row', frame.lines[19]!.length > 0, frame.lines[19] ?? '');
+    check('frame cursor row targets the input bar', frame.cursor?.row === 18, String(frame.cursor?.row));
+    check('frame cursor column follows the buffer', (frame.cursor?.col ?? 0) >= 10, String(frame.cursor?.col));
+    check(
+      'frame rows are plain visible text of bounded width',
+      frame.lines.every((line) => stripAnsi(line).length <= 80),
+      String(Math.max(...frame.lines.map((line) => stripAnsi(line).length))),
+    );
+    store.setPrompting(false);
+    const idle = renderFrame(store.state, { width: 80, height: 20, now: 0 });
+    check('idle frame omits the cursor', idle.cursor === undefined, String(idle.cursor));
+  }
+
+  {
+    const store = new ViewStore({ now: () => 0 });
+    store.setPrompting(true);
+    store.setInput({ label: 'you \u203a ', value: 'task', cursor: 4, suggestions: [] });
+    store.setProvider({ mode: 'single', agent: 'assistant', provider: 'gemini', model: 'gemini-2.5-flash', tokens: 12_300 });
+    check('shouldShowBanner is true when rows and columns suffice', shouldShowBanner(80, 20) === true);
+    check('shouldShowBanner is true at the minimum roomy size', shouldShowBanner(40, 8) === true);
+    check('shouldShowBanner hides when columns are narrow', shouldShowBanner(30, 20) === false);
+    check('shouldShowBanner hides when rows are short', shouldShowBanner(80, 6) === false);
+
+    const bannerFrame = renderFrame(store.state, { width: 80, height: 20, now: 0 });
+    check('banner shows with enough room', stripAnsi(bannerFrame.lines[0] ?? '').includes(BANNER), bannerFrame.lines[0] ?? '');
+    check('banner frame keeps the full height', bannerFrame.lines.length === 20, String(bannerFrame.lines.length));
+    check(
+      'banner frame keeps status, input and hints on their rows',
+      bannerFrame.lines[17]!.includes('gemini') && bannerFrame.lines[18]!.includes('you \u203a '),
+      `${bannerFrame.lines[17] ?? ''}/${bannerFrame.lines[18] ?? ''}`,
+    );
+
+    const narrowFrame = renderFrame(store.state, { width: 30, height: 20, now: 0 });
+    check('banner hides when the terminal is narrow', !(narrowFrame.lines[0] ?? '').includes(BANNER), narrowFrame.lines[0] ?? '');
+    check('narrow frame still renders the full height', narrowFrame.lines.length === 20, String(narrowFrame.lines.length));
+    check(
+      'narrow frame keeps status, input and hints on their rows',
+      narrowFrame.lines[17]!.includes('gemini') && narrowFrame.lines[18]!.includes('you \u203a '),
+      `${narrowFrame.lines[17] ?? ''}/${narrowFrame.lines[18] ?? ''}`,
+    );
+
+    const shortFrame = renderFrame(store.state, { width: 80, height: 6, now: 0 });
+    check('banner hides when the terminal is short', !(shortFrame.lines[0] ?? '').includes(BANNER), shortFrame.lines[0] ?? '');
+    check('short frame keeps the full height', shortFrame.lines.length === 6, String(shortFrame.lines.length));
+  }
+
+  {
+    const line = new InputLine();
+    line.insert('ab');
+    line.insert('c');
+    check('input editor accumulates text', line.value === 'abc' && line.cursor === 3, `${line.value}/${line.cursor}`);
+    line.backspace();
+    check('input editor backspaces', line.value === 'ab' && line.cursor === 2, `${line.value}/${line.cursor}`);
+    line.right();
+    check('input editor moves right', line.cursor === 2, String(line.cursor));
+    line.left();
+    check('input editor moves left', line.cursor === 1, String(line.cursor));
+    line.home();
+    check('input editor homes', line.cursor === 0, String(line.cursor));
+    line.end();
+    check('input editor ends', line.cursor === line.value.length, String(line.cursor));
+    line.remember('task');
+    line.historyUp();
+    check('input editor history recall', line.value === 'task', line.value);
+    line.historyDown();
+    check('input editor history cycles back to draft', line.value === 'ab', String(line.value));
+  }
+
+  {
+    const keys = decodeKeys('hi\r');
+    check('decodeKeys maps text runs', keys.length === 2 && keys[0]?.type === 'text' && keys[0]?.text === 'hi', JSON.stringify(keys));
+    const enter = decodeKeys('\r');
+    check('decodeKeys maps enter', enter.length === 1 && enter[0]?.type === 'enter', JSON.stringify(enter));
+    const arrow = decodeKeys('\x1b[A');
+    check('decodeKeys maps arrow up', arrow.length === 1 && arrow[0]?.type === 'up', JSON.stringify(arrow));
+    const del = decodeKeys('\x7f');
+    check('decodeKeys maps backspace', del.length === 1 && del[0]?.type === 'backspace', JSON.stringify(del));
+    const tab = decodeKeys('\t');
+    check('decodeKeys maps tab', tab.length === 1 && tab[0]?.type === 'tab', JSON.stringify(tab));
+  }
+
+  {
+    const chunks: string[] = [];
+    const screen = new ViewportScreen({ out: (text) => chunks.push(text), enabled: true });
+    screen.begin();
+    const frame = renderFrame(new ViewStore({ now: () => 0 }).state, { width: 60, height: 10, now: 0 });
+    screen.render(frame);
+    check(
+      'viewport screen uses alt screen + absolute row writes',
+      chunks.join('').startsWith('\x1b[?1049h') && chunks.join('').includes('\x1b[1;1H'),
+      chunks.join(''),
+    );
+    screen.end();
+    check('viewport screen restores the terminal', chunks.join('').includes('\x1b[?1049l'), '');
+  }
+
+  process.stdout.write('\nINPUT: no double characters on repeated render\n');
+  {
+    const outChunks: string[] = [];
+    const tui = new TuiSession({
+      enabled: true,
+      out: (text) => outChunks.push(text),
+      columns: () => 80,
+      rows: () => 24,
+      now: () => 0,
+    });
+    tui.start();
+    const anyTui = tui as unknown as {
+      handleData: (text: string) => void;
+      renderNow: () => void;
+      inputLine: { value: string; cursor: number };
+      submit: (value?: string) => void;
+      store: { state: { prompting: boolean; view: string } };
+    };
+    anyTui.store.setPrompting(true);
+    anyTui.inputLine.reset();
+
+    // Type a slash command character by character; every char must appear once.
+    anyTui.handleData('/');
+    anyTui.handleData('h');
+    anyTui.handleData('e');
+    anyTui.handleData('l');
+    anyTui.handleData('p');
+    check('single chars produce no duplicates (/help)', anyTui.inputLine.value === '/help', anyTui.inputLine.value);
+
+    // Repeated re-renders must not duplicate input characters.
+    anyTui.renderNow();
+    anyTui.renderNow();
+    anyTui.renderNow();
+    check('repeated render keeps input value', anyTui.inputLine.value === '/help', anyTui.inputLine.value);
+
+    // Typing more after re-render still appends once.
+    anyTui.handleData(' ');
+    anyTui.handleData('s');
+    anyTui.handleData('t');
+    anyTui.handleData('a');
+    anyTui.handleData('t');
+    anyTui.handleData('u');
+    anyTui.handleData('s');
+    check('continued typing has no duplicates', anyTui.inputLine.value === '/help status', anyTui.inputLine.value);
+
+    // Submit should clear the buffer without leaving residue.
+    anyTui.submit();
+    check('submit clears the input buffer', anyTui.inputLine.value === '', anyTui.inputLine.value);
+
+    tui.dispose();
+  }
+
   process.stdout.write('\nSKILLS: discovery, frontmatter, and registry\n');
-  const skillRoot = join(workspace, '.atma', 'skills');
+  const skillRoot = join(workspace, '.tapplack', 'skills');
   const skillDir = join(skillRoot, 'pdf_report');
   await mkdir(skillDir, { recursive: true });
   const skillMarkdown = [
@@ -777,8 +1150,8 @@ async function main(): Promise<void> {
   check('allowed run carries no pending approval', allowedRun.pendingApproval === null, JSON.stringify(allowedRun.pendingApproval));
 
   process.stdout.write('\nSKILLS: mode persistence via CLI helpers\n');
-  const persistencePath = join(tmpdir(), 'atma-skills-selftest');
-  process.env['ATMA_CONFIG'] = persistencePath;
+  const persistencePath = join(tmpdir(), 'tapplack-skills-selftest');
+  process.env['TAPPLACK_CONFIG'] = persistencePath;
   setAgentSkillMode('assistant', 'manual');
   const afterManual = JSON.parse(await readFile(persistencePath, 'utf8')) as {
     agents?: Record<string, { skillMode?: string; autoApply?: boolean }>;
@@ -894,16 +1267,16 @@ async function main(): Promise<void> {
 
   process.stdout.write('\nCONFIG: single/multi and custom agents\n');
   const overrideKeys = [
-    'ATMA_CONFIG',
-    'ATMA_MODE',
-    'ATMA_SINGLE_AGENT',
-    'ATMA_FINAL_AGENT',
-    'ATMA_WORKFLOW_ORDER',
+    'TAPPLACK_CONFIG',
+    'TAPPLACK_MODE',
+    'TAPPLACK_SINGLE_AGENT',
+    'TAPPLACK_FINAL_AGENT',
+    'TAPPLACK_WORKFLOW_ORDER',
   ];
   const previousEnv = Object.fromEntries(overrideKeys.map((key) => [key, process.env[key]]));
   for (const key of overrideKeys) delete process.env[key];
 
-  const configRoot = await mkdtemp(join(tmpdir(), 'atma-config-'));
+  const configRoot = await mkdtemp(join(tmpdir(), 'tapplack-config-'));
   const singleConfigPath = join(configRoot, 'single.json');
   const multiConfigPath = join(configRoot, 'multi.json');
 
@@ -958,7 +1331,7 @@ async function main(): Promise<void> {
     'utf8',
   );
 
-  process.env['ATMA_CONFIG'] = singleConfigPath;
+  process.env['TAPPLACK_CONFIG'] = singleConfigPath;
   const singleConfig = loadCompanyConfig();
   check('default mode from config is single', singleConfig.mode === 'single', singleConfig.mode);
   check('single agent is configurable', singleConfig.singleAgent === 'assistant', singleConfig.singleAgent);
@@ -1034,7 +1407,7 @@ async function main(): Promise<void> {
     'utf8',
   );
 
-  process.env['ATMA_CONFIG'] = multiConfigPath;
+  process.env['TAPPLACK_CONFIG'] = multiConfigPath;
   const multiConfig = loadCompanyConfig();
   check('multi mode is opt-in via config', multiConfig.mode === 'multi', multiConfig.mode);
   check(
@@ -1078,7 +1451,7 @@ async function main(): Promise<void> {
     'utf8',
   );
 
-  process.env['ATMA_CONFIG'] = skillConfigPath;
+  process.env['TAPPLACK_CONFIG'] = skillConfigPath;
   const skillConfig = loadCompanyConfig();
   check(
     'agent skill ids are normalized and de-duplicated',
@@ -1137,7 +1510,7 @@ async function main(): Promise<void> {
       },
     },
     { ...singleConfig, mode: 'single', singleAgent: 'assistant' },
-    'atma.config.json',
+    'tapplack.config.json',
   );
   check(
     'pending report omits the duplicate FINAL REPORT box',

@@ -1,11 +1,11 @@
 /**
- * Atma Agent command entrypoint.
+ * Tapplack Agent command entrypoint.
  *
- *   atma                      interactive session
- *   atma start [task...]      one-shot task or interactive when no task
- *   atma config               global JSON configuration
- *   atma status               provider readiness
- *   atma doctor               runtime diagnostics
+ *   tapplack                      interactive session
+ *   tapplack start [task...]      one-shot task or interactive when no task
+ *   tapplack config               global JSON configuration
+ *   tapplack status               provider readiness
+ *   tapplack doctor               runtime diagnostics
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { loadCompanyConfig } from '../config/company.config.js';
-import { getAtmaConfigPath, loadAtmaConfig } from '../config/atma.config.js';
+import { getTapplackConfigPath, loadTapplackConfig } from '../config/tapplack.config.js';
 import { Orchestrator } from '../core/orchestrator.js';
 import { classifyIntent } from '../core/intent.js';
 import { quickAnswer } from '../core/quick-answer.js';
@@ -28,6 +28,9 @@ import { configCommand, configMenu } from './config.command.js';
 import { renderSkillsHelp, skillsCommand } from './skills.command.js';
 import { completeSlash, nearestSlashCommand, tokenizeCommandLine } from './slash.js';
 import { renderDiff, renderFileChange, summarizeAction } from './code.js';
+import { TuiSession } from './tui/session.js';
+import { VIEW_ORDER, type TuiLogLevel, type ViewId } from './tui/state.js';
+import { KEY_HINTS } from './tui/keys.js';
 import {
   renderDoctor,
   renderIntentReply,
@@ -55,7 +58,51 @@ import {
 import type { CompanyConfig, FileChangeEvent, PendingApproval, ToolContext, ToolName } from '../types.js';
 import type { RunReport } from '../core/orchestrator.js';
 
-const ATMA_VERSION = '1.0.0';
+const TAPPLACK_VERSION = '1.0.0';
+
+/**
+ * Active TUI session for the interactive REPL. Declared at module scope so the
+ * shared `writeOut` helper (used by the apply/run helpers outside `repl`) can
+ * route output into the viewport and be captured in the log history.
+ */
+let activeTui: TuiSession | null = null;
+
+/**
+ * Single output funnel. While a command/task is executing, the TUI owns the
+ * screen, so output is captured into the view/log ring instead of being written
+ * (which would scroll and corrupt the in-place viewport). When idle, output is
+ * both shown normally and remembered for the logs page.
+ */
+function writeOut(text: string, level: TuiLogLevel = 'info', source = 'cli'): void {
+  if (activeTui) {
+    activeTui.capture(text, level, source);
+    // A real TUI owns the whole screen: never write directly or the viewport
+    // would be pushed out of place. The plain fallback still writes normally.
+    if (activeTui.enabled) return;
+  }
+  stdout.write(text);
+}
+
+/** First non-empty line, trimmed and bounded — for one-line log summaries. */
+function firstLine(text: string): string {
+  const line = text.split('\n').find((entry) => entry.trim().length > 0) ?? '';
+  return line.trim().slice(0, 200);
+}
+
+/**
+ * Live command output hook shared by the orchestrator and manual apply. Feeds
+ * stdout/stderr lines into the execution view and keeps its "last line" fresh.
+ * No-ops when no TUI session is active (one-shot runs, pipes).
+ */
+function streamToolOutput(stream: 'stdout' | 'stderr', chunk: string): void {
+  if (!activeTui) return;
+  const lines = chunk.replace(/\r/g, '').split('\n').filter((line) => line.trim().length > 0);
+  for (const line of lines) {
+    activeTui.capture(line, stream === 'stderr' ? 'warn' : 'info', 'cmd');
+  }
+  const last = lines[lines.length - 1];
+  if (last) activeTui.updateExecution({ lastLine: last.trim().slice(0, 120) });
+}
 
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
   const args = normalizeArgs(argv);
@@ -98,19 +145,19 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
     case 'version':
     case '--version':
     case '-v':
-      stdout.write(`atma ${ATMA_VERSION}\n`);
+      writeOut(`tapplack ${TAPPLACK_VERSION}\n`);
       return;
 
     case '--force':
-      // `atma --force "task"` bypasses the intent gate.
+      // `tapplack --force "task"` bypasses the intent gate.
       await startCommand(args);
       return;
 
     default:
       if (command.startsWith('-')) {
-        throw new Error(`Unknown option "${command}". Run \`atma help\`.`);
+        throw new Error(`Unknown option "${command}". Run \`tapplack help\`.`);
       }
-      // `atma "do the thing"` is treated as a one-shot task.
+      // `tapplack "do the thing"` is treated as a one-shot task.
       await startCommand(args);
   }
 }
@@ -129,9 +176,9 @@ async function startCommand(rawArgs: string[]): Promise<void> {
   const taskArgs = args.filter((arg) => !['--status', '--doctor', '--force'].includes(arg));
   const inlineTask = taskArgs.join(' ').trim();
 
-  const loaded = loadAtmaConfig();
+  const loaded = loadTapplackConfig();
   const config = loadCompanyConfig();
-  const logger = new Logger('atma', config.runtime.logLevel);
+  const logger = new Logger('tapplack', config.runtime.logLevel);
   const factory = new ProviderFactory(config);
 
   if (statusOnly || doctor) {
@@ -140,15 +187,15 @@ async function startCommand(rawArgs: string[]): Promise<void> {
   }
 
   if (loaded.created) {
-    stdout.write(
+    writeOut(
       `${box(
-        'WELCOME TO ATMA AGENT',
+        'WELCOME TO TAPPLACK AGENT',
         [
           `Created a global config at ${paint(loaded.path, 'bold')}`,
           '',
-          `${paint('1', 'bold', 'cyan')} add a provider key   ${paint('atma config key gemini', 'bold')}`,
-          `${paint('2', 'bold', 'cyan')} inspect config       ${paint('atma config show', 'bold')}`,
-          `${paint('3', 'bold', 'cyan')} start working        ${paint('atma start "your task"', 'bold')}`,
+          `${paint('1', 'bold', 'cyan')} add a provider key   ${paint('tapplack config key gemini', 'bold')}`,
+          `${paint('2', 'bold', 'cyan')} inspect config       ${paint('tapplack config show', 'bold')}`,
+          `${paint('3', 'bold', 'cyan')} start working        ${paint('tapplack start "your task"', 'bold')}`,
         ],
         { tone: 'green' },
       )}\n\n`,
@@ -170,6 +217,7 @@ async function startCommand(rawArgs: string[]): Promise<void> {
     config,
     logger,
     onFileChange: streamFileChange,
+    onToolOutput: streamToolOutput,
     errorLogsDir,
   });
 
@@ -221,7 +269,7 @@ function printSessionHeader(
           config.finalAgent ? ` -> ${config.finalAgent} (final)` : ''
         }`;
 
-  stdout.write(
+  writeOut(
     `${renderHeader({
       workspace: config.runtime.workspaceDir,
       configPath,
@@ -233,13 +281,13 @@ function printSessionHeader(
 
   const ready = chain.some((provider) => provider.configured);
   if (!ready) {
-    stdout.write(
+    writeOut(
       `${box(
         'NEEDS CREDENTIALS',
         [
           'No provider in the active agent chain is configured.',
-          `${paint('atma config key gemini', 'bold')}   or   ${paint(
-            'atma config key openrouter',
+          `${paint('tapplack config key gemini', 'bold')}   or   ${paint(
+            'tapplack config key openrouter',
             'bold',
           )}`,
           paint('Ollama works without a key when it is running locally.', 'dim'),
@@ -252,7 +300,7 @@ function printSessionHeader(
 
 function printCommandError(command: string, error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  stdout.write(
+  writeOut(
     `${box(`${command} FAILED`, [
       message,
       '',
@@ -262,7 +310,7 @@ function printCommandError(command: string, error: unknown): void {
 }
 
 function streamFileChange(event: FileChangeEvent): void {
-  stdout.write(`\n${renderFileChange(event)}\n`);
+  writeOut(`\n${renderFileChange(event)}\n`);
 }
 
 /**
@@ -276,10 +324,20 @@ interface ApplyResult {
   error?: string;
 }
 
-/** Lets the REPL pause its readline prompt while a long action runs. */
+/** Lets the REPL pause its prompt while a long action runs. */
 interface InputControl {
   pause(): void;
   resume(): void;
+}
+
+/**
+ * Prompt abstraction used by both renderers: the full-screen TUI supplies its
+ * own input bar, while non-TTY/piped runs use readline. Keeping the rest of the
+ * REPL on this interface means approval and task flows are renderer-agnostic.
+ */
+interface Prompt extends InputControl {
+  read(label: string): Promise<string>;
+  close(): void;
 }
 
 /**
@@ -293,7 +351,7 @@ async function writeApplyErrorLog(
   elapsedMs: number,
 ): Promise<string | null> {
   try {
-    const dir = join(tmpdir(), 'atma-apply-errors');
+    const dir = join(tmpdir(), 'tapplack-apply-errors');
     await mkdir(dir, { recursive: true });
     const safeTool = pending.tool.replace(/[^a-z0-9_-]/gi, '_');
     const filePath = join(dir, `${safeTool}-${randomUUID()}.log`);
@@ -327,13 +385,20 @@ async function applyPendingAction(
   inputControl?.pause();
   const startedAt = Date.now();
   let heartbeat: NodeJS.Timeout | undefined;
+  const tui = activeTui?.enabled ? activeTui : null;
+  let tuiEnded = false;
+  const endTui = (phase: 'done' | 'failed' | 'timeout'): void => {
+    if (!tui || tuiEnded) return;
+    tuiEnded = true;
+    tui.endExecution(phase);
+  };
   try {
     const tool = tools.get(pending.tool as ToolName);
     if (!tool) {
       const message = `The pending tool "${pending.tool}" is not available in the current tool registry.`;
       const logPath = await writeApplyErrorLog(pending, message, Date.now() - startedAt);
       const error = logPath ? `[ERROR LOG SAVED TO: ${logPath}]\n${message}` : message;
-      stdout.write(
+      writeOut(
         `${box('APPLY FAILED', [
           message,
           ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
@@ -344,32 +409,44 @@ async function applyPendingAction(
     }
 
     const controller = new AbortController();
+    if (tui) tui.setAbortHandler(() => controller.abort());
     let diff = '';
     const ctx: ToolContext = {
       workspaceDir: config.runtime.workspaceDir,
       signal: controller.signal,
-      log: () => {},
+      log: (line) => {
+        if (tui) tui.capture(line, 'info', 'cmd');
+      },
       onFileChange: (change) => {
         diff = renderFileChange({ role: pending.agentId, change });
       },
+      ...(tui ? { onOutput: streamToolOutput } : {}),
     };
 
-    stdout.write(
-      `${box('APPLYING ACTION', [
-        `${paint('agent', 'dim')}  ${pending.agentId}`,
-        `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
-        '',
-        paint('Running now — the input prompt is paused until it finishes.', 'dim'),
-      ], { tone: 'cyan' })}\n`,
-    );
+    if (tui) {
+      tui.beginExecution(summarizeAction(pending.tool, pending.args), pending.agentId);
+    } else {
+      writeOut(
+        `${box('APPLYING ACTION', [
+          `${paint('agent', 'dim')}  ${pending.agentId}`,
+          `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
+          '',
+          paint('Running now — the input prompt is paused until it finishes.', 'dim'),
+        ], { tone: 'cyan' })}\n`,
+      );
+    }
     const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
-    if (preview) stdout.write(`${preview}\n`);
+    if (preview) {
+      if (tui) tui.capture(preview, 'info', 'preview');
+      else writeOut(`${preview}\n`);
+    }
 
-    // Heartbeat so a long command never looks frozen while input is paused.
-    if (pending.tool === 'run_command') {
+    // The TUI updates elapsed time on its own throttled cadence; the plain
+    // renderer still needs a periodic line so long commands do not look frozen.
+    if (!tui && pending.tool === 'run_command') {
       heartbeat = setInterval(() => {
         const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-        stdout.write(`${paint(`… still running (${seconds}s)`, 'dim')}\n`);
+        writeOut(`${paint(`… still running (${seconds}s)`, 'dim')}\n`);
       }, 5_000);
       heartbeat.unref();
     }
@@ -377,46 +454,68 @@ async function applyPendingAction(
     const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
     const elapsedMs = Date.now() - startedAt;
     const outcome = classifyCommandResult(result);
-    // Always close the APPLYING ACTION block with an explicit, distinct status
-    // and, on failure, persist the details to a temp log the agent can read.
     const title = result.ok ? 'APPLIED' : outcome === 'timeout' ? 'APPLY TIMEOUT' : 'APPLY FAILED';
-    let detail: string;
     let error = result.content;
     let logPath: string | null = null;
-    if (result.ok) {
-      detail = `${paint('OK', 'bold', 'brightGreen')} action completed in ${elapsedMs}ms`;
-    } else {
+    if (!result.ok) {
       logPath = await writeApplyErrorLog(pending, result.content, elapsedMs);
       if (logPath) error = `[ERROR LOG SAVED TO: ${logPath}]\n${result.content}`;
-      const label =
-        outcome === 'timeout'
+    }
+
+    if (tui) {
+      if (logPath) {
+        tui.addErrorLog(logPath, firstLine(result.content), summarizeAction(pending.tool, pending.args));
+      }
+      tui.capture(
+        result.ok ? `APPLIED in ${elapsedMs}ms` : `${title}: ${firstLine(result.content)}`,
+        result.ok ? 'success' : outcome === 'timeout' ? 'warn' : 'error',
+        'apply',
+      );
+      endTui(result.ok ? 'done' : outcome === 'timeout' ? 'timeout' : 'failed');
+    } else {
+      const detail = result.ok
+        ? `${paint('OK', 'bold', 'brightGreen')} action completed in ${elapsedMs}ms`
+        : outcome === 'timeout'
           ? `${paint('TIMEOUT', 'bold', 'yellow')} command hit its time limit and was stopped after ${elapsedMs}ms\n${result.content}`
           : `${paint('ERR', 'bold', 'brightRed')} ${result.content}`;
-      detail = logPath ? `${label}\n${paint(`full error log: ${logPath}`, 'dim')}` : label;
+      writeOut(
+        `${box(title, [
+          detail,
+          ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
+          ...(result.ok ? [] : ['The agent will evaluate the error and try an alternative.']),
+        ], { tone: result.ok ? 'brightGreen' : outcome === 'timeout' ? 'yellow' : 'red' })}\n`,
+      );
     }
-    stdout.write(
-      `${box(title, [
-        detail,
-        ...(result.ok ? [] : ['The agent will evaluate the error and try an alternative.']),
-      ], { tone: result.ok ? 'brightGreen' : outcome === 'timeout' ? 'yellow' : 'red' })}\n`,
-    );
-    if (diff) stdout.write(`${diff}\n`);
+    if (diff) {
+      if (tui) tui.capture(diff, 'info', 'diff');
+      else writeOut(`${diff}\n`);
+    }
     return result.ok ? { ok: true } : { ok: false, error };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const elapsedMs = Date.now() - startedAt;
     const logPath = await writeApplyErrorLog(pending, message, elapsedMs);
     const full = logPath ? `[ERROR LOG SAVED TO: ${logPath}]\n${message}` : message;
-    stdout.write(
-      `${box('APPLY FAILED', [
-        message,
-        ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
-        'The agent will evaluate and adapt.',
-      ], { tone: 'red' })}\n`,
-    );
+    if (tui) {
+      if (logPath) {
+        tui.addErrorLog(logPath, firstLine(message), summarizeAction(pending.tool, pending.args));
+      }
+      tui.capture(`APPLY FAILED: ${firstLine(message)}`, 'error', 'apply');
+      endTui('failed');
+    } else {
+      writeOut(
+        `${box('APPLY FAILED', [
+          message,
+          ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
+          'The agent will evaluate and adapt.',
+        ], { tone: 'red' })}\n`,
+      );
+    }
     return { ok: false, error: full };
   } finally {
     if (heartbeat) clearInterval(heartbeat);
+    if (tui) tui.setAbortHandler(null);
+    endTui('failed');
     inputControl?.resume();
   }
 }
@@ -460,17 +559,19 @@ async function runTask(
 ): Promise<RunReport | null> {
   const controller = new AbortController();
   const onSigint = (): void => {
-    process.stderr.write(`\n${paint('WRN', 'bold', 'yellow')} aborting gracefully; partial artifacts will be saved\n`);
+    writeOut(`\n${paint('WRN', 'bold', 'yellow')} aborting gracefully; partial artifacts will be saved\n`);
     controller.abort();
   };
   process.once('SIGINT', onSigint);
+  // Raw mode swallows SIGINT, so the TUI forwards Ctrl+C through this handler.
+  if (activeTui?.enabled) activeTui.setAbortHandler(() => controller.abort());
 
   try {
     const intent = classifyIntent(task);
     const forced = Boolean(options.force);
 
     if (!forced && intent.kind !== 'task') {
-      stdout.write(`\n${renderIntentTriage(intent)}\n`);
+      writeOut(`\n${renderIntentTriage(intent)}\n`);
 
       if (intent.kind === 'question') {
         try {
@@ -480,35 +581,50 @@ async function runTask(
             task,
             controller.signal,
           );
-          stdout.write(`\n${renderQuickAnswer(answer)}\n`);
+          writeOut(`\n${renderQuickAnswer(answer)}\n`);
         } catch (error) {
-          stdout.write(`\n${renderQuickAnswerError(intent, error)}\n`);
+          writeOut(`\n${renderQuickAnswerError(intent, error)}\n`);
           if (!interactive) process.exitCode = 1;
         }
       } else {
-        stdout.write(`\n${renderIntentReply(intent)}\n`);
+        writeOut(`\n${renderIntentReply(intent)}\n`);
       }
       return null;
     }
 
     if (forced) {
-      stdout.write(`\n${renderTaskReceipt(task, { forced: true })}\n`);
+      writeOut(`\n${renderTaskReceipt(task, { forced: true })}\n`);
     } else {
-      stdout.write(`\n${renderIntentTriage(intent)}\n`);
-      stdout.write(`\n${renderTaskReceipt(task, { forced: false })}\n`);
+      writeOut(`\n${renderIntentTriage(intent)}\n`);
+      writeOut(`\n${renderTaskReceipt(task, { forced: false })}\n`);
     }
 
-    const report = await orchestrator.run(
-      task,
-      controller.signal,
-      options.priorContext,
-      options.appliedActions,
-    );
-    stdout.write(`\n${renderRunSummary(report, config, configPath)}\n`);
+    const executionLabel = task.replace(/\s+/g, ' ').trim().slice(0, 64) || 'task';
+    activeTui?.beginExecution(executionLabel, 'orchestrator');
+    let report: RunReport;
+    try {
+      report = await orchestrator.run(
+        task,
+        controller.signal,
+        options.priorContext,
+        options.appliedActions,
+      );
+    } catch (error) {
+      activeTui?.endExecution('failed');
+      throw error;
+    }
+    activeTui?.endExecution(report.incidents.length > 0 ? 'failed' : 'done');
+    activeTui?.setProvider({ tokens: report.totals.totalTokens });
+    if (report.errorLogPaths && report.errorLogPaths.length > 0) {
+      for (const path of report.errorLogPaths) {
+        activeTui?.addErrorLog(path, 'orchestrator retry error');
+      }
+    }
+    writeOut(`\n${renderRunSummary(report, config, configPath)}\n`);
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stdout.write(
+    writeOut(
       `\n${box('RUN FAILED', [message, '', `${paint('config', 'dim')} ${configPath}`], {
         tone: 'red',
       })}\n`,
@@ -516,6 +632,7 @@ async function runTask(
     if (!interactive) process.exitCode = 1;
     return null;
   } finally {
+    if (activeTui?.enabled) activeTui.setAbortHandler(null);
     process.off('SIGINT', onSigint);
   }
   return null;
@@ -535,6 +652,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     config,
     logger,
     onFileChange: streamFileChange,
+    onToolOutput: streamToolOutput,
     errorLogsDir,
   });
 
@@ -567,42 +685,45 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       config,
       logger,
       onFileChange: streamFileChange,
+      onToolOutput: streamToolOutput,
       errorLogsDir,
     });
     tools = createToolRegistry(config.runtime.allowNetworkTools);
+    refreshTuiProvider();
   };
 
-  const rl = createInterface({
-    input: stdin,
-    output: stdout,
-    terminal: Boolean(stdout.isTTY),
-    completer: (line: string) => completeSlash(line),
+  // Viewport-based TUI. Enabled only on a real TTY; piped/CI runs fall back to
+  // plain appended snapshots so logs stay readable and tests stay deterministic.
+  const tui = new TuiSession({
+    out: (text) => stdout.write(text),
+    columns: () => stdout.columns ?? 80,
+    rows: () => stdout.rows ?? 24,
   });
+  tui.attachLogger(logger);
+  activeTui = tui;
 
-  // Pause/resume the interactive prompt around long-running actions so the
-  // "you ›" prompt is never shown while a command is still executing.
-  const inputControl: InputControl = {
-    pause: () => {
-      try {
-        rl.pause();
-      } catch {
-        /* interface already closed */
-      }
-    },
-    resume: () => {
-      try {
-        rl.resume();
-      } catch {
-        /* interface already closed */
-      }
-    },
+  // Keep the compact header/status bar in sync with the effective routing.
+  let refreshTuiProvider = (): void => {};
+  refreshTuiProvider = (): void => {
+    const agentId =
+      config.mode === 'single' ? config.singleAgent : (config.workflowOrder[0] ?? config.singleAgent);
+    const role = config.roles[agentId];
+    const provider = config.providers.find((entry) => entry.id === role?.provider);
+    tui.setProvider({
+      mode: config.mode,
+      agent: agentId,
+      provider: provider?.label ?? role?.provider,
+      model: role?.model ?? provider?.model ?? provider?.defaultModel,
+    });
   };
+  refreshTuiProvider();
+  tui.start();
 
   await mkdir(sessionMemoryDir, { recursive: true });
-  await writeFile(sessionMemoryPath, `# Atma chat session ${sessionId}\n\nStarted: ${new Date().toISOString()}\n`, 'utf8');
+  await writeFile(sessionMemoryPath, `# Tapplack chat session ${sessionId}\n\nStarted: ${new Date().toISOString()}\n`, 'utf8');
 
-  stdout.write(`${divider('READY')}\n`);
-  stdout.write(
+  writeOut(`${divider('READY')}\n`);
+  writeOut(
     `${paint('Type a task', 'dim')} ${paint(dot(), 'dim')} ${paint('/config', 'bold', 'cyan')} ${paint(
       '/skills',
       'bold',
@@ -613,11 +734,11 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       'cyan',
     )}\n`,
   );
-  stdout.write(`${paint('Tab completes slash commands', 'dim')}\n\n`);
+  writeOut(`${paint('Tab completes slash commands', 'dim')}\n\n`);
 
   const persistTurn = async (user: string, assistant: string): Promise<void> => {
-    const turn = `\n\n## User\n\n${user.trim()}\n\n## Atma\n\n${assistant.trim() || '(no final text)' }\n`;
-    sessionContext = [sessionContext, `USER: ${user.trim()}\nATMA: ${assistant.trim()}`]
+    const turn = `\n\n## User\n\n${user.trim()}\n\n## Tapplack\n\n${assistant.trim() || '(no final text)' }\n`;
+    sessionContext = [sessionContext, `USER: ${user.trim()}\nTAPPLACK: ${assistant.trim()}`]
       .filter(Boolean).join('\n\n---\n\n');
     await writeFile(sessionMemoryPath, turn, { encoding: 'utf8', flag: 'a' });
   };
@@ -790,26 +911,39 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       // Human approval needed.
       if (report?.pendingApproval) {
         const next = report.pendingApproval;
-        stdout.write(`\n${box('ACTION NEEDS APPROVAL', [
-          `${paint('agent', 'dim')}  ${next.agentId}`,
-          `${paint('action', 'dim')} ${summarizeAction(next.tool, next.args)}`,
-          '',
-          next.reason,
-          '',
-          `${paint('y', 'bold', 'brightCyan')} apply this exact action`,
-          `${paint('n', 'bold', 'brightGreen')} keep pending for /apply`,
-        ], { tone: 'brightYellow' })}\n`);
+        if (activeTui?.enabled) {
+          activeTui.openApproval({
+            agentId: next.agentId,
+            tool: next.tool,
+            summary: summarizeAction(next.tool, next.args),
+            reason: next.reason,
+          });
+        } else {
+          writeOut(`\n${box('ACTION NEEDS APPROVAL', [
+            `${paint('agent', 'dim')}  ${next.agentId}`,
+            `${paint('action', 'dim')} ${summarizeAction(next.tool, next.args)}`,
+            '',
+            next.reason,
+            '',
+            `${paint('y', 'bold', 'brightCyan')} apply this exact action`,
+            `${paint('n', 'bold', 'brightGreen')} keep pending for /apply`,
+          ], { tone: 'brightYellow' })}\n`);
+        }
         const preview = await renderPendingPreview(next, config.runtime.workspaceDir);
-        if (preview) stdout.write(`${preview}\n`);
-        const answer = (await rl.question('Apply this exact action? [y/N]: ')).trim().toLowerCase();
+        if (preview) {
+          if (activeTui?.enabled) activeTui.capture(preview, 'info', 'preview');
+          else writeOut(`${preview}\n`);
+        }
+        const answer = (await prompt.read('Apply this exact action? [y/N]: ')).trim().toLowerCase();
+        activeTui?.resolveApproval();
         if (!['y', 'yes', 'a', 'auto'].includes(answer)) {
           pendingApproval = next;
           pendingTask = originalTask;
           pendingPriorContext = prior;
-          stdout.write(`${paint('PENDING', 'bold', 'yellow')} use /apply when ready\n\n`);
+          writeOut(`${paint('PENDING', 'bold', 'yellow')} use /apply when ready\n\n`);
           return null;
         }
-        const result = await applyPendingAction(next, config, tools, inputControl);
+        const result = await applyPendingAction(next, config, tools, prompt);
         if (!result.ok) {
           // Apply failed: recurse so the agent can adapt with the error in context.
           const nextReport = await resumeOriginalTask(
@@ -849,15 +983,61 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     }
   };
 
+  // Create the readline prompt interface only for non-TTY/piped runs. When the
+  // full-screen TUI owns the terminal it reads raw stdin itself; keeping a
+  // readline interface alive on the same stdin would register a second data
+  // listener and cause every keystroke to be processed (and echoed) twice.
+  let rl: ReturnType<typeof createInterface> | undefined;
+  if (!tui.enabled) {
+    rl = createInterface({
+      input: stdin,
+      output: stdout,
+      terminal: Boolean(stdout.isTTY),
+      completer: (line: string) => completeSlash(line),
+    });
+  }
+
+  const prompt: Prompt = tui.enabled
+    ? {
+        read: (label: string) => tui.readLine(label),
+        pause: () => tui.pauseInput(),
+        resume: () => tui.resumeInput(),
+        close: () => undefined,
+      }
+    : {
+        read: (label: string) => rl!.question(label),
+        pause: () => {
+          try {
+            rl!.pause();
+          } catch {
+            /* interface already closed */
+          }
+        },
+        resume: () => {
+          try {
+            rl!.resume();
+          } catch {
+            /* interface already closed */
+          }
+        },
+        close: () => {
+          try {
+            rl!.close();
+          } catch {
+            /* interface already closed */
+          }
+        },
+      };
+
   try {
     for (;;) {
-      let input = (await rl.question(paint('you › ', 'bold', 'magenta'))).trim();
+      let input = (await prompt.read(paint('you › ', 'bold', 'magenta'))).trim();
       if (input.length === 0) continue;
 
       if (input === '/exit' || input === '/quit') break;
 
       if (input === '/help') {
-        stdout.write(
+        writeOut(
           `${box(
             'COMMANDS',
             [
@@ -872,6 +1052,10 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
               `${paint('/apply cancel', 'bold', 'cyan')}      discard the pending action`,
               `${paint('/history', 'bold', 'cyan')}             show task outcomes (success/failed/pending + reasons)`,
               `${paint('/history clear', 'bold', 'cyan')}       clear the task history`,
+              `${paint('/view <name>', 'bold', 'cyan')}         switch page: ${VIEW_ORDER.join(' / ')}`,
+              `${paint('/logs [up|down|top]', 'bold', 'cyan')}  scroll the log + temp error inspector`,
+              `${paint('/menu', 'bold', 'cyan')}                interactive view/shortcut menu (keys)`,
+              `${paint('/next', 'bold', 'cyan')} / ${paint('/prev', 'bold', 'cyan')}           cycle pages`,
               `${paint('/force <task>', 'bold', 'cyan')}        bypass the intent gate`,
               `${paint('/help', 'bold', 'cyan')}                this list`,
               `${paint('/exit', 'bold', 'cyan')}                quit`,
@@ -886,7 +1070,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       }
 
       if (input === '/status') {
-        printStatus(config, factory, loadAtmaConfig().config, configPath, false);
+        printStatus(config, factory, loadTapplackConfig().config, configPath, false);
         continue;
       }
 
@@ -896,7 +1080,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
             ? []
             : tokenizeCommandLine(input.slice('/skills '.length));
           if (parts[0] === 'help' || parts[0] === '--help' || parts[0] === '-h') {
-            stdout.write(`${renderSkillsHelp()}\n`);
+            writeOut(`${renderSkillsHelp()}\n`);
           } else if (skillsCommand(parts)) {
             refresh();
           }
@@ -908,6 +1092,15 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
       if (input === '/config') {
         try {
+          // Interactive config uses readline, which conflicts with the full-screen
+          // TUI's raw stdin ownership. Fall back to a hint when the TUI is active.
+          if (rl === undefined) {
+            writeOut(
+              `${paint('hint', 'dim')} Interactive config is not available in full-screen TUI mode.\n` +
+                `Edit ${paint(getTapplackConfigPath(), 'bold')} directly, or run with piped stdin (non-TTY) for ${paint('tapplack config', 'bold')}.\n\n`,
+            );
+            continue;
+          }
           await configMenu(rl);
           refresh();
         } catch (error) {
@@ -921,20 +1114,20 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
         // These two need the terminal in a state the REPL does not own.
         if (sub === 'key' && parts.length < 3) {
-          stdout.write(
+          writeOut(
             `${paint('hint', 'dim')} open ${paint('/config', 'bold')} and choose option 2 for masked key entry\n\n`,
           );
           continue;
         }
         if (sub === 'edit' || sub === 'open') {
-          stdout.write(
+          writeOut(
             `${paint('hint', 'dim')} open ${paint('/config', 'bold')} and choose option 6 to launch the editor\n\n`,
           );
           continue;
         }
 
         try {
-          await configCommand(parts);
+          await configCommand(parts, { tuiActive: activeTui?.enabled ?? false });
           refresh();
         } catch (error) {
           printCommandError('/config', error);
@@ -946,7 +1139,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         const subcommand = input.slice('/apply'.length).trim().toLowerCase();
 
         if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-          stdout.write(
+          writeOut(
             `${box('APPLY', [
               `${paint('/apply', 'bold', 'cyan')}          apply the pending action`,
               `${paint('/apply status', 'bold', 'cyan')}  inspect the pending action`,
@@ -957,7 +1150,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         }
 
         if (!pendingApproval) {
-          stdout.write(
+          writeOut(
             `${box('PENDING ACTION', [
               'There is no action waiting for approval.',
               '',
@@ -969,7 +1162,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
         if (subcommand === 'status') {
           const pending = pendingApproval;
-          stdout.write(
+          writeOut(
             `${box('PENDING ACTION', [
               `${paint('agent', 'dim')}  ${pending.agentId}`,
               `${paint('tool', 'dim')}   ${pending.tool}`,
@@ -983,13 +1176,13 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
             ], { tone: 'yellow' })}\n`,
           );
           const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
-          if (preview) stdout.write(`${preview}\n`);
-          stdout.write('\n');
+          if (preview) writeOut(`${preview}\n`);
+          writeOut('\n');
           continue;
         }
 
         if (subcommand === 'cancel') {
-          stdout.write(
+          writeOut(
             `${paint('OK', 'bold', 'brightGreen')} discarded pending action: ${summarizeAction(
               pendingApproval.tool,
               pendingApproval.args,
@@ -1000,12 +1193,12 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         }
 
         if (subcommand.length > 0) {
-          stdout.write(`${paint('hint', 'dim')} Usage: /apply [status|cancel]\n\n`);
+          writeOut(`${paint('hint', 'dim')} Usage: /apply [status|cancel]\n\n`);
           continue;
         }
 
         const pending = pendingApproval;
-        const result = await applyPendingAction(pending, config, tools, inputControl);
+        const result = await applyPendingAction(pending, config, tools, prompt);
         if (result.ok) {
           markApplied(pending);
           pendingApproval = null;
@@ -1019,7 +1212,53 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
             { tool: pending.tool, args: pending.args, error: result.error ?? 'unknown apply error' },
           );
         }
-        stdout.write('\n');
+        writeOut('\n');
+        continue;
+      }
+
+      if (input === '/view' || input.startsWith('/view ')) {
+        const arg = input.slice('/view'.length).trim().toLowerCase();
+        if (arg.length === 0) {
+          activeTui?.viewOnce();
+          writeOut(
+            `${paint('hint', 'dim')} views: ${VIEW_ORDER.join(', ')} ${paint(dot(), 'dim')} use ${paint('/view <name>', 'bold')} or ${paint('/menu', 'bold')}\n${paint(`  ${KEY_HINTS}`, 'dim')}\n\n`,
+          );
+          continue;
+        }
+        const view = (VIEW_ORDER as readonly string[]).includes(arg) ? (arg as ViewId) : undefined;
+        if (!view) {
+          writeOut(`${paint('hint', 'dim')} unknown view "${arg}". Choose: ${VIEW_ORDER.join(', ')}\n\n`);
+          continue;
+        }
+        activeTui?.setView(view);
+        continue;
+      }
+
+      if (input === '/logs' || input.startsWith('/logs ')) {
+        const arg = input.slice('/logs'.length).trim().toLowerCase();
+        if (activeTui) {
+          const store = activeTui.store;
+          store.setView('logs');
+          if (arg === 'top' || arg === 'oldest') store.scrollLogs(1_000_000);
+          else if (arg === 'bottom' || arg === 'latest') store.scrollLogs(-1_000_000);
+          else if (arg === 'up' || arg === 'older') store.scrollLogs(10);
+          else if (arg === 'down' || arg === 'newer') store.scrollLogs(-10);
+          else if (/^\d+$/u.test(arg)) store.scrollLogs(Number(arg));
+          activeTui.viewOnce();
+        }
+        continue;
+      }
+
+      if (input === '/menu' || input === '/views') {
+        if (activeTui) {
+          if (activeTui.enabled) await activeTui.menu();
+          else activeTui.setView('menu');
+        }
+        continue;
+      }
+
+      if (input === '/next' || input === '/prev') {
+        activeTui?.cycleView(input === '/next' ? 1 : -1);
         continue;
       }
 
@@ -1027,12 +1266,12 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         const sub = input.slice('/history'.length).trim().toLowerCase();
         if (sub === 'clear' || sub === '--clear' || sub === '-c') {
           taskHistory.length = 0;
-          stdout.write(
+          writeOut(
             `${paint('OK', 'bold', 'brightGreen')} task history cleared\n\n`,
           );
           continue;
         }
-        stdout.write(
+        writeOut(
           `${box(
             'TASK HISTORY',
             taskHistory.length === 0
@@ -1053,7 +1292,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
                 }),
           )}\n\n`,
         );
-        stdout.write(
+        writeOut(
           `${paint('hint', 'dim')} Use ${paint('/history clear', 'dim')} to reset the history.\n\n`,
         );
         continue;
@@ -1062,7 +1301,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       // `/force` is handled before the unknown-command guard.
       let force = false;
       if (input === '/force') {
-        stdout.write(
+        writeOut(
           `${paint('usage:', 'dim')} /force <task>  ${paint('runs the configured workflow without the intent gate', 'dim')}\n\n`,
         );
         continue;
@@ -1076,7 +1315,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       if (input.startsWith('/')) {
         const suggestion = nearestSlashCommand(input);
         const root = input.split(/\s+/)[0] ?? input;
-        stdout.write(
+        writeOut(
           `${paint('WRN', 'bold', 'yellow')} unknown command "${root}"${
             suggestion
               ? ` ${paint('— did you mean', 'dim')} ${paint(suggestion, 'dim')}?`
@@ -1087,7 +1326,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       }
 
       if (pendingApproval) {
-        stdout.write(
+        writeOut(
           `${box('ACTION STILL PENDING', [
             `An action is waiting: ${summarizeAction(pendingApproval.tool, pendingApproval.args)}`,
             '',
@@ -1101,7 +1340,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       const combinedPrior = [sessionContext, taskHistorySummary()].filter(Boolean).join('\n\n---\n\n');
       // Pause the prompt for the whole agent run so input is not echoed or
       // queued while commands are executing.
-      inputControl.pause();
+      prompt.pause();
       let report: RunReport | null;
       try {
         report = await runTask(orchestrator, config, configPath, input, true, {
@@ -1109,7 +1348,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
           priorContext: combinedPrior || undefined,
         });
       } finally {
-        inputControl.resume();
+        prompt.resume();
       }
 
       // Record the outcome so the user can review it via /history and later
@@ -1118,7 +1357,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
       // Show error log paths so the user can inspect them if needed.
       if (report?.errorLogPaths && report.errorLogPaths.length > 0) {
-        stdout.write(
+        writeOut(
           `\n${paint('ERROR LOGS', 'bold', 'brightRed')} ${paint('(saved to temp files)', 'dim')}\n${report.errorLogPaths.map((p) => `  ${p}`).join('\n')}\n`,
         );
       }
@@ -1127,33 +1366,46 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         const pending = report.pendingApproval;
         pendingTask = input;
         pendingPriorContext = [sessionContext, report.finalReport].filter(Boolean).join('\n\n---\n\n');
-        stdout.write(
-          `\n${box(
-            'ACTION NEEDS APPROVAL',
-            [
-              `${paint('agent', 'dim')}  ${pending.agentId}`,
-              `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
-              '',
-              pending.reason,
-              '',
-              paint('This approval stays in memory only until this REPL session ends.', 'dim'),
-              '',
-              `${paint('y', 'bold', 'brightCyan')} apply this exact action now`,
-              `${paint('n', 'bold', 'brightGreen')} keep it pending for /apply`,
-            ],
-            { tone: 'brightYellow' },
-          )}\n`,
-        );
+        if (activeTui?.enabled) {
+          activeTui.openApproval({
+            agentId: pending.agentId,
+            tool: pending.tool,
+            summary: summarizeAction(pending.tool, pending.args),
+            reason: pending.reason,
+          });
+        } else {
+          writeOut(
+            `\n${box(
+              'ACTION NEEDS APPROVAL',
+              [
+                `${paint('agent', 'dim')}  ${pending.agentId}`,
+                `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
+                '',
+                pending.reason,
+                '',
+                paint('This approval stays in memory only until this REPL session ends.', 'dim'),
+                '',
+                `${paint('y', 'bold', 'brightCyan')} apply this exact action now`,
+                `${paint('n', 'bold', 'brightGreen')} keep it pending for /apply`,
+              ],
+              { tone: 'brightYellow' },
+            )}\n`,
+          );
+        }
 
         const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
-        if (preview) stdout.write(`${preview}\n`);
+        if (preview) {
+          if (activeTui?.enabled) activeTui.capture(preview, 'info', 'preview');
+          else writeOut(`${preview}\n`);
+        }
 
-        const answer = (await rl.question(
+        const answer = (await prompt.read(
           `Apply this exact action now? [y]es / [n]o (default: no): `,
         )).trim().toLowerCase();
+        activeTui?.resolveApproval();
 
         if (answer === 'y' || answer === 'yes' || answer === 'a' || answer === 'auto') {
-          const result = await applyPendingAction(pending, config, tools, inputControl);
+          const result = await applyPendingAction(pending, config, tools, prompt);
           if (result.ok) {
             markApplied(pending);
             pendingApproval = null;
@@ -1170,7 +1422,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         } else {
           // Enter and every non-affirmative answer keep the action pending.
           pendingApproval = pending;
-          stdout.write(
+          writeOut(
             `\n${paint('PENDING', 'bold', 'yellow')} action kept for later ${paint(
               dot(),
               'dim',
@@ -1178,21 +1430,28 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
           );
         }
 
-        stdout.write('\n');
+        writeOut('\n');
         continue;
       }
 
       if (report && !report.pendingApproval) await persistTurn(input, report.finalReport);
 
-      stdout.write('\n');
+      writeOut('\n');
     }
   } finally {
-    rl.close();
+    activeTui = null;
+    tui.dispose();
+    prompt.close();
   }
+
+  // Ensure the process exits cleanly after the TUI gives up the terminal.
+  // On Windows TTY, paused stdin and removed listeners may not be enough for
+  // Node.js to terminate on its own.
+  process.exit(0);
 }
 
 async function statusCommand(doctor: boolean): Promise<void> {
-  const loaded = loadAtmaConfig();
+  const loaded = loadTapplackConfig();
   const config = loadCompanyConfig();
   const factory = new ProviderFactory(config);
   printStatus(config, factory, loaded.config, loaded.path, doctor);
@@ -1201,7 +1460,7 @@ async function statusCommand(doctor: boolean): Promise<void> {
 function printStatus(
   config: CompanyConfig,
   factory: ProviderFactory,
-  globalConfig: ReturnType<typeof loadAtmaConfig>['config'],
+  globalConfig: ReturnType<typeof loadTapplackConfig>['config'],
   configPath: string,
   doctor: boolean,
 ): void {
@@ -1214,39 +1473,39 @@ function printStatus(
     blocks.push(
       '',
       paint(
-        `Run \`atma doctor\` for runtime diagnostics ${dot()} \`atma config\` for credentials and routing.`,
+        `Run \`tapplack doctor\` for runtime diagnostics ${dot()} \`tapplack config\` for credentials and routing.`,
         'dim',
       ),
     );
   }
 
-  stdout.write(`${blocks.join('\n')}\n`);
+  writeOut(`${blocks.join('\n')}\n`);
 }
 
 function printHelp(): void {
   const width = contentWidth(96);
-  stdout.write(
+  writeOut(
     `${banner()}\n\n${box(
       'COMMAND CENTER',
       [
-        `${paint('atma', 'bold', 'cyan')}                      interactive session`,
-        `${paint('atma start [task...]', 'bold', 'cyan')}      run a task, or open the REPL`,
-        `${paint('atma start --force "task"', 'bold', 'cyan')} bypass the intent gate`,
-        `${paint('atma start --status', 'bold', 'cyan')}       provider readiness`,
-        `${paint('atma config', 'bold', 'cyan')}               global JSON config`,
-        `${paint('atma config key gemini', 'bold', 'cyan')}    set an API key safely`,
-        `${paint('atma config edit', 'bold', 'cyan')}          open the JSON in $EDITOR / notepad`,
-        `${paint('atma skills', 'bold', 'cyan')}               list third-party skills`,
-        `${paint('atma skills attach assistant pdf', 'bold', 'cyan')}  pin a skill to an agent`,
-        `${paint('atma status', 'bold', 'cyan')}               routing and readiness`,
-        `${paint('atma doctor', 'bold', 'cyan')}               runtime diagnostics`,
-        `${paint('atma help', 'bold', 'cyan')}                 this help`,
+        `${paint('tapplack', 'bold', 'cyan')}                      interactive session`,
+        `${paint('tapplack start [task...]', 'bold', 'cyan')}      run a task, or open the REPL`,
+        `${paint('tapplack start --force "task"', 'bold', 'cyan')} bypass the intent gate`,
+        `${paint('tapplack start --status', 'bold', 'cyan')}       provider readiness`,
+        `${paint('tapplack config', 'bold', 'cyan')}               global JSON config`,
+        `${paint('tapplack config key gemini', 'bold', 'cyan')}    set an API key safely`,
+        `${paint('tapplack config edit', 'bold', 'cyan')}          open the JSON in $EDITOR / notepad`,
+        `${paint('tapplack skills', 'bold', 'cyan')}               list third-party skills`,
+        `${paint('tapplack skills attach assistant pdf', 'bold', 'cyan')}  pin a skill to an agent`,
+        `${paint('tapplack status', 'bold', 'cyan')}               routing and readiness`,
+        `${paint('tapplack doctor', 'bold', 'cyan')}               runtime diagnostics`,
+        `${paint('tapplack help', 'bold', 'cyan')}                 this help`,
         '',
         ...keyValueLines('intent gate', 'chat/meta/vague stay local; questions get one call', width, 11),
         ...keyValueLines('mode', 'single agent by default; set mode="multi" in the JSON to opt in', width, 11),
         ...keyValueLines('agents', 'define mode, singleAgent, finalAgent, workflowOrder, agents.*', width, 11),
         ...keyValueLines('skills', 'SKILL.md packs; manual pins instructions, auto uses a use_skill tool', width, 11),
-        ...keyValueLines('config', getAtmaConfigPath(), width, 11),
+        ...keyValueLines('config', getTapplackConfigPath(), width, 11),
         ...keyValueLines('notes', 'explicit env vars override the JSON file', width, 11),
       ],
       { tone: 'brightMagenta', width },
@@ -1256,19 +1515,19 @@ function printHelp(): void {
 
 function printStartHelp(): void {
   const width = contentWidth(96);
-  stdout.write(
+  writeOut(
     `${box(
-      'ATMA START',
+      'TAPPLACK START',
       [
-        `${paint('atma start', 'bold', 'cyan')}                  interactive session`,
-        `${paint('atma start <task...>', 'bold', 'cyan')}        one-shot task`,
-        `${paint('atma start --force <task...>', 'bold', 'cyan')}  bypass the intent gate`,
-        `${paint('atma start --status', 'bold', 'cyan')}         print provider routing`,
+        `${paint('tapplack start', 'bold', 'cyan')}                  interactive session`,
+        `${paint('tapplack start <task...>', 'bold', 'cyan')}        one-shot task`,
+        `${paint('tapplack start --force <task...>', 'bold', 'cyan')}  bypass the intent gate`,
+        `${paint('tapplack start --status', 'bold', 'cyan')}         print provider routing`,
         '',
         ...keyValueLines('workspace', loadCompanyConfig().runtime.workspaceDir, width, 9),
         ...keyValueLines('mode', 'single agent by default; opt into multi in the JSON config', width, 9),
         ...keyValueLines('skills', 'type /skills in the REPL; Tab completes slash commands', width, 9),
-        ...keyValueLines('config', getAtmaConfigPath(), width, 9),
+        ...keyValueLines('config', getTapplackConfigPath(), width, 9),
         '',
         paint('Greetings, meta questions, and vague prompts are answered locally.', 'dim'),
         paint('Ctrl+C aborts the active run and still writes partial artifacts.', 'dim'),
@@ -1286,14 +1545,14 @@ function normalizeArgs(argv: string[]): string[] {
 export function printFatal(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   const width = contentWidth(96);
-  stdout.write(
+  writeOut(
     `\n${box(
-      'ATMA ERROR',
+      'TAPPLACK ERROR',
       [
         message,
         '',
-        `${paint('config', 'dim')} ${getAtmaConfigPath()}`,
-        `${paint('hint', 'dim')}   atma config edit  ${dot()}  atma config init --force`,
+        `${paint('config', 'dim')} ${getTapplackConfigPath()}`,
+        `${paint('hint', 'dim')}   tapplack config edit  ${dot()}  tapplack config init --force`,
       ],
       { width, tone: 'red' },
     )}\n`,

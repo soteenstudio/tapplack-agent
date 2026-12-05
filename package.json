@@ -1,11 +1,11 @@
 {
-  "name": "atma-agent",
+  "name": "tapplack-agent",
   "version": "1.0.0",
   "private": true,
-  "description": "Atma Agent — a colorful terminal command center for a multi-agent AI company.",
+  "description": "Tapplack Agent — a colorful terminal command center for a multi-agent AI company.",
   "type": "module",
   "bin": {
-    "atma": "bin/atma.mjs"
+    "tapplack": "bin/tapplack.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -14,7 +14,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",
-    "atma": "tsx src/index.ts",
+    "tapplack": "tsx src/index.ts",
     "setup": "pnpm install && pnpm run link",
     "link": "pnpm run build && pnpm link --global",
     "build": "tsc -p tsconfig.json",

@@ -157,6 +157,8 @@ export interface ToolContext {
   signal: AbortSignal;
   /** Emits a human-readable line to the run log. */
   log: (message: string) => void;
+  /** Optional hook fired as a command streams stdout/stderr chunks. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Optional hook fired after a tool changes a file, before the result is returned. */
   onFileChange?: (change: FileChange) => void;
 }
@@ -224,6 +226,8 @@ export interface ProviderConfig {
   label: string;
   /** Model used when a role does not override it. */
   defaultModel: string;
+  /** Optional model override from the global JSON config. */
+  model?: string;
   /** Env var holding the credential. Omit for keyless local providers. */
   apiKeyEnv?: string;
   /** Env var holding a base URL override (OpenAI-compatible providers). */

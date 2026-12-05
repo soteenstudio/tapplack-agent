@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Atma Agent entrypoint.
+ * Tapplack Agent entrypoint.
  *
  * Kept as `src/index.ts` for the existing `pnpm start` workflow; the actual
  * command implementation lives in `src/cli/main.ts`.

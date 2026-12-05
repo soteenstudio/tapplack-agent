@@ -93,6 +93,8 @@ export interface AgentDeps {
   tools: Map<string, Tool>;
   /** Optional hook used by the CLI to stream file changes as diffs. */
   onFileChange?: (event: FileChangeEvent) => void;
+  /** Optional hook used by the CLI to stream live command output into the TUI. */
+  onToolOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Directory where error log files are written. */
   errorLogsDir?: string;
 }
@@ -129,7 +131,7 @@ export class Agent {
     this.systemPrompt = this.buildSystemPrompt();
 
     // Create a unique error log directory for this agent invocation.
-    const baseDir = deps.errorLogsDir ?? join(tmpdir(), 'atma-agent-errors');
+    const baseDir = deps.errorLogsDir ?? join(tmpdir(), 'tapplack-agent-errors');
     this.errorLogDir = baseDir;
     this.autoApply = this.role.autoApply ?? true;
   }
@@ -401,6 +403,7 @@ export class Agent {
               this.deps.onFileChange?.({ role: this.role.id, change }),
           }
         : {}),
+      ...(this.deps.onToolOutput ? { onOutput: this.deps.onToolOutput } : {}),
     };
 
     const blocks: ConversationMessage['content'] = [];

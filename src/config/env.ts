@@ -3,7 +3,7 @@
  *
  * Resolution order for every key:
  *   1. process environment (optional, wins when explicitly set)
- *   2. `~/.atma/config.json` (`$ATMA_CONFIG` may point elsewhere)
+ *   2. `~/.tapplack/config.json` (`$TAPPLACK_CONFIG` may point elsewhere)
  *   3. the caller's fallback
  *
  * The global JSON file is created on first use, so no project-local `.env` is
@@ -11,7 +11,7 @@
  * module construction.
  */
 
-import { expandHome, getAtmaEnvValue } from './atma.config.js';
+import { expandHome, getTapplackEnvValue } from './tapplack.config.js';
 
 function clean(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -20,7 +20,7 @@ function clean(value: string | undefined): string | undefined {
 }
 
 function raw(key: string): string | undefined {
-  return clean(process.env[key]) ?? clean(getAtmaEnvValue(key));
+  return clean(process.env[key]) ?? clean(getTapplackEnvValue(key));
 }
 
 export const env = {
@@ -32,7 +32,7 @@ export const env = {
     const value = raw(key);
     if (!value) {
       throw new Error(
-        `Missing required value ${key} (${context}). Set it with \`atma config\` or export ${key}.`,
+        `Missing required value ${key} (${context}). Set it with \`tapplack config\` or export ${key}.`,
       );
     }
     return value;

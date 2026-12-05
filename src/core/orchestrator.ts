@@ -46,6 +46,8 @@ export interface OrchestratorOptions {
   factory?: ProviderFactory;
   /** Optional CLI hook: stream file mutations as soon as a tool applies them. */
   onFileChange?: (event: FileChangeEvent) => void;
+  /** Optional CLI hook: stream live command output into the TUI. */
+  onToolOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Directory where error log files are written. */
   errorLogsDir?: string;
 }
@@ -138,6 +140,7 @@ export class Orchestrator {
   private readonly factory: ProviderFactory;
   private readonly tools: Map<string, Tool>;
   private readonly onFileChange: ((event: FileChangeEvent) => void) | undefined;
+  private readonly onToolOutput: ((stream: 'stdout' | 'stderr', chunk: string) => void) | undefined;
   private readonly errorLogsDir: string | undefined;
 
   constructor(options: OrchestratorOptions) {
@@ -147,6 +150,7 @@ export class Orchestrator {
     this.factory = options.factory ?? new ProviderFactory(options.config);
     this.tools = options.tools ?? createToolRegistry(this.runtime.allowNetworkTools);
     this.onFileChange = options.onFileChange;
+    this.onToolOutput = options.onToolOutput;
     this.errorLogsDir = options.errorLogsDir;
   }
 
@@ -192,6 +196,7 @@ export class Orchestrator {
         logger: this.logger,
         tools: this.tools,
         ...(this.onFileChange ? { onFileChange: this.onFileChange } : {}),
+        ...(this.onToolOutput ? { onToolOutput: this.onToolOutput } : {}),
         ...(this.errorLogsDir ? { errorLogsDir: this.errorLogsDir } : {}),
       });
 
@@ -388,7 +393,7 @@ export class Orchestrator {
       const { mkdtemp, writeFile } = await import('node:fs/promises');
       const { tmpdir } = await import('node:os');
       const { join } = await import('node:path');
-      const dir = await mkdtemp(join(tmpdir(), 'atma-orchestrator-errors-'));
+      const dir = await mkdtemp(join(tmpdir(), 'tapplack-orchestrator-errors-'));
       const fileName = `${roleId}-${Date.now()}.log`;
       const filePath = join(dir, fileName);
       await writeFile(filePath, error, 'utf8');

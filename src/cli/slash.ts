@@ -26,6 +26,19 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   },
   { command: '/apply', description: 'apply or manage the pending human-gate action', subcommands: ['status', 'cancel', 'help'] },
   {
+    command: '/view',
+    description: 'switch the TUI page',
+    subcommands: ['main', 'execution', 'approval', 'logs', 'menu'],
+  },
+  {
+    command: '/logs',
+    description: 'open the log/error inspector or scroll it',
+    subcommands: ['top', 'bottom', 'up', 'down'],
+  },
+  { command: '/menu', description: 'interactive view/shortcut menu' },
+  { command: '/next', description: 'next TUI page' },
+  { command: '/prev', description: 'previous TUI page' },
+  {
     command: '/history',
     description: 'show task outcomes (success/failed/pending + reasons)',
     subcommands: ['clear'],

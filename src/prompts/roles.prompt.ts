@@ -217,7 +217,7 @@ Cheapest way to verify the \`UNKNOWN\` items: method | effort (S/M/L) | what wou
 ### HANDOFF
 \`HANDOFF: cto — treat <fact> as given; revisit <unknown> before committing to <choice>.\``;
 
-const ASSISTANT = `# ROLE: Atma Assistant
+const ASSISTANT = `# ROLE: Tapplack Assistant
 ## Job
 Own the task end to end. Decide whether to answer, ask a question, or build, then do the
 work with the tools you have. You are the default single agent: no delegation, no org chart.
@@ -248,7 +248,7 @@ Optional. Omit if there is nothing.`;
 
 const GENERIC_AGENT = `# ROLE: Custom Agent
 ## Job
-You are a configurable Atma agent. Follow the title, division, and custom prompt supplied
+You are a configurable Tapplack agent. Follow the title, division, and custom prompt supplied
 by the operator. Do only the job described there.
 
 ## Rules

@@ -1,6 +1,6 @@
-# Atma Agent
+# Tapplack Agent
 
-Atma Agent is a terminal command center for software tasks. By default it runs a
+Tapplack Agent is a terminal command center for software tasks. By default it runs a
 single configurable agent with real tools inside `workspace/`, and leaves
 Markdown/JSON artifacts in `runs/`.
 
@@ -26,39 +26,39 @@ pnpm install
 pnpm run setup      # build + pnpm link --global
 ```
 
-`pnpm run setup` links the `atma` command globally. After that:
+`pnpm run setup` links the `tapplack` command globally. After that:
 
 ```bash
-atma
-atma start "ship a small CLI that validates JSON files"
-atma config
+tapplack
+tapplack start "ship a small CLI that validates JSON files"
+tapplack config
 ```
 
-For day-to-day development, `pnpm start` and `pnpm run atma` run the TypeScript
-entrypoint directly. `node bin/atma.mjs ...` also works from the checkout.
+For day-to-day development, `pnpm start` and `pnpm run tapplack` run the TypeScript
+entrypoint directly. `node bin/tapplack.mjs ...` also works from the checkout.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `atma` | Open the interactive session. |
-| `atma start` | Open the interactive session. |
-| `atma start "task"` | Run one task through the configured mode (single by default). |
-| `atma start --force "task"` | Bypass the intent gate and run the configured workflow anyway. |
-| `atma start --status` | Show provider routing and readiness. |
-| `atma config` | Manage the global JSON config (menu on a TTY). |
-| `atma config show` | Print a masked summary of the config. |
-| `atma config key gemini` | Prompt for an API key without echoing it. |
-| `atma config model gemini gemini-2.5-pro` | Set a provider model. |
-| `atma config provider cto anthropic` | Set an agent's primary provider. |
-| `atma config set mode multi` | Enable the multi-agent pipeline. |
-| `atma config edit` | Open the JSON file in `$EDITOR` / Notepad. |
-| `atma config skill ...` | Alias for the skill commands below. |
-| `atma skills` | List registered skills and agent bindings. |
-| `atma skills attach assistant pdf_report` | Pin a skill to an agent. |
-| `atma skills mode assistant manual` | Set `off`, `manual`, or `auto` skill mode. |
-| `atma status` | Provider readiness table. |
-| `atma doctor` | Runtime and safety diagnostics. |
+| `tapplack` | Open the interactive session. |
+| `tapplack start` | Open the interactive session. |
+| `tapplack start "task"` | Run one task through the configured mode (single by default). |
+| `tapplack start --force "task"` | Bypass the intent gate and run the configured workflow anyway. |
+| `tapplack start --status` | Show provider routing and readiness. |
+| `tapplack config` | Manage the global JSON config (menu on a TTY). |
+| `tapplack config show` | Print a masked summary of the config. |
+| `tapplack config key gemini` | Prompt for an API key without echoing it. |
+| `tapplack config model gemini gemini-2.5-pro` | Set a provider model. |
+| `tapplack config provider cto anthropic` | Set an agent's primary provider. |
+| `tapplack config set mode multi` | Enable the multi-agent pipeline. |
+| `tapplack config edit` | Open the JSON file in `$EDITOR` / Notepad. |
+| `tapplack config skill ...` | Alias for the skill commands below. |
+| `tapplack skills` | List registered skills and agent bindings. |
+| `tapplack skills attach assistant pdf_report` | Pin a skill to an agent. |
+| `tapplack skills mode assistant manual` | Set `off`, `manual`, or `auto` skill mode. |
+| `tapplack status` | Provider readiness table. |
+| `tapplack doctor` | Runtime and safety diagnostics. |
 
 Inside the interactive session, use `/status`, `/config`, `/skills`, `/help`, and
 `/exit`. **Tab completes slash commands and subcommands** (for example `/sk` →
@@ -68,7 +68,7 @@ did-you-mean hint instead of being sent to the model. Prefix a task with
 
 ## Intent gate
 
-Not every line typed into a terminal is a task. Before any provider call, Atma
+Not every line typed into a terminal is a task. Before any provider call, Tapplack
 classifies the input locally:
 
 | Intent | Example | Behaviour |
@@ -94,7 +94,7 @@ stop after planning instead of building something nobody asked for.
 | `single` | yes | One agent (`singleAgent`, default `assistant`) owns the task end to end. Fast, one call, full tools. |
 | `multi` | no | Runs `workflowOrder` sequentially, then `finalAgent` if configured. Every agent, prompt, provider, tool, and budget is config-driven. |
 
-To enable multi-agent mode, edit `~/.atma/config.json` and set:
+To enable multi-agent mode, edit `~/.tapplack/config.json` and set:
 
 ```json
 {
@@ -110,14 +110,14 @@ it gets a generic prompt and **no tools unless you grant them explicitly**.
 
 ## Global JSON configuration
 
-Atma no longer depends on a project-local `.env`. Settings live in one global
+Tapplack no longer depends on a project-local `.env`. Settings live in one global
 file:
 
-- Linux / macOS: `~/.atma/config.json`
-- Windows: `%USERPROFILE%\.atma\config.json`
-- Override the location with `ATMA_CONFIG=/path/to/config.json`
+- Linux / macOS: `~/.tapplack/config.json`
+- Windows: `%USERPROFILE%\.tapplack\config.json`
+- Override the location with `TAPPLACK_CONFIG=/path/to/config.json`
 
-The first `atma` command that needs configuration creates a template
+The first `tapplack` command that needs configuration creates a template
 automatically. Secrets are stored in this file; on POSIX it is written with
 `0600` permissions.
 
@@ -129,7 +129,7 @@ automatically. Secrets are stored in this file; on POSIX it is written with
   "finalAgent": "ceo",
   "workflowOrder": ["ceo", "cto", "senior_engineer", "qa_reviewer"],
   "company": {
-    "name": "Atma Agent",
+    "name": "Tapplack Agent",
     "tagline": "Autonomous software delivery, orchestrated from your terminal.",
     "mission": "..."
   },
@@ -148,7 +148,7 @@ automatically. Secrets are stored in this file; on POSIX it is written with
   },
   "agents": {
     "assistant": {
-      "title": "Atma Assistant",
+      "title": "Tapplack Assistant",
       "provider": "gemini",
       "fallback": ["anthropic", "openrouter", "groq", "ollama"],
       "tools": ["read_file", "write_file", "list_dir", "run_command"],
@@ -159,13 +159,13 @@ automatically. Secrets are stored in this file; on POSIX it is written with
     "ceo": { "provider": "gemini", "fallback": ["anthropic", "groq", "openrouter"] }
   },
   "skills": {
-    "pdf_report": { "path": "~/.atma/skills/pdf_report" }
+    "pdf_report": { "path": "~/.tapplack/skills/pdf_report" }
   }
 }
 ```
 
-`atma config` masks every secret when displaying it. `atma config get` masks
-secret keys too; `atma config set` accepts dotted paths such as
+`tapplack config` masks every secret when displaying it. `tapplack config get` masks
+secret keys too; `tapplack config set` accepts dotted paths such as
 `runtime.workspaceDir`, `providers.groq.model`, `agents.qa_reviewer.fallback`,
 `agents.assistant.skills`, `agents.assistant.skillMode`, `skills.<id>.path`,
 `mode`, `singleAgent`, `finalAgent`, and `workflowOrder`.
@@ -218,9 +218,9 @@ Agents can be given third-party skills. A skill is a Markdown instruction pack,
 usually a directory with a `SKILL.md`:
 
 ```text
-~/.atma/skills/<id>/SKILL.md            # global
-<project>/.atma/skills/<id>/SKILL.md   # project
-<workspace>/.atma/skills/<id>/SKILL.md # per-workspace
+~/.tapplack/skills/<id>/SKILL.md            # global
+<project>/.tapplack/skills/<id>/SKILL.md   # project
+<workspace>/.tapplack/skills/<id>/SKILL.md # per-workspace
 ```
 
 `SKILL.md` uses optional `---` frontmatter (`name`, `description`) followed by
@@ -258,15 +258,15 @@ The developer chooses per agent: `/skills mode <agent> manual` (or `auto`) and
 `/skills attach <agent> <skill>`.
 
 ```bash
-atma skills
-atma skills attach assistant pdf_report
-atma skills mode assistant manual
-atma skills mode assistant auto
-atma skills show pdf_report
-atma config set agents.assistant.skills pdf_report
-atma config set agents.assistant.skillMode auto
-atma config set agents.assistant.autoApply false
-atma config skill add pdf_report --path ~/.atma/skills/pdf_report
+tapplack skills
+tapplack skills attach assistant pdf_report
+tapplack skills mode assistant manual
+tapplack skills mode assistant auto
+tapplack skills show pdf_report
+tapplack config set agents.assistant.skills pdf_report
+tapplack config set agents.assistant.skillMode auto
+tapplack config set agents.assistant.autoApply false
+tapplack config skill add pdf_report --path ~/.tapplack/skills/pdf_report
 ```
 
 #### Auto-apply actions (human gate)
@@ -284,8 +284,8 @@ also be set directly via the JSON config, `/config` menu (agent editor, field
 `9`), or environment:
 
 ```bash
-atma config set agents.assistant.autoApply false
-ROLE_ASSISTANT_AUTO_APPLY=false atma start "..."
+tapplack config set agents.assistant.autoApply false
+ROLE_ASSISTANT_AUTO_APPLY=false tapplack start "..."
 ```
 
 Blocked actions surface as tool errors, e.g.
@@ -347,12 +347,12 @@ while an approval is pending so it cannot be silently replaced.
 ### Session context
 
 Each interactive REPL launch creates an isolated chat session under
-`runs/sessions/<session-id>.md`. User tasks and Atma's final reports are appended
+`runs/sessions/<session-id>.md`. User tasks and Tapplack's final reports are appended
 to that session transcript and the accumulated context is handed to later tasks
 as `PRIOR CONTEXT FROM EARLIER IN THIS SESSION`. A new REPL launch starts a fresh
 session and does not mix its memory with earlier sessions.
 
-When a manual-approval action is applied, Atma resumes the original task in a
+When a manual-approval action is applied, Tapplack resumes the original task in a
 new agent invocation. The agent is instructed to inspect the current workspace,
 avoid repeating completed work, perform any remaining actions, and verify the
 result. If another action needs approval, the approval/resume cycle repeats until
@@ -363,12 +363,12 @@ the agent finishes or the operator leaves an action pending.
 Explicit environment variables still win over the JSON file:
 
 ```bash
-GEMINI_API_KEY=... atma start "..."       # temporary override
-ROLE_CTO_PROVIDER=groq atma start "..."   # temporary routing override
-ATMA_MODE=multi atma start "..."          # temporary mode override
-ROLE_ASSISTANT_SKILLS=pdf_report atma start "..."   # temporary skill pin
-ROLE_ASSISTANT_SKILL_MODE=auto atma start "..."     # temporary skill mode
-ROLE_ASSISTANT_AUTO_APPLY=false atma start "..."    # temporary human-gate switch
+GEMINI_API_KEY=... tapplack start "..."       # temporary override
+ROLE_CTO_PROVIDER=groq tapplack start "..."   # temporary routing override
+TAPPLACK_MODE=multi tapplack start "..."          # temporary mode override
+ROLE_ASSISTANT_SKILLS=pdf_report tapplack start "..."   # temporary skill pin
+ROLE_ASSISTANT_SKILL_MODE=auto tapplack start "..."     # temporary skill mode
+ROLE_ASSISTANT_AUTO_APPLY=false tapplack start "..."    # temporary human-gate switch
 ```
 
 `.env` files are not loaded automatically.
@@ -388,12 +388,12 @@ ROLE_ASSISTANT_AUTO_APPLY=false atma start "..."    # temporary human-gate switc
   report are rendered with a language label and line numbers instead of flat
   dim text.
 - Colours are disabled automatically for non-TTY output, `NO_COLOR`, and
-  `TERM=dumb`. Set `ATMA_ASCII=1` to force ASCII borders; `ATMA_UNICODE=1`
+  `TERM=dumb`. Set `TAPPLACK_ASCII=1` to force ASCII borders; `TAPPLACK_UNICODE=1`
   forces Unicode box drawing.
 
 ## Architecture
 
-- `src/config/atma.config.ts` — global JSON config, masking, env mapping.
+- `src/config/tapplack.config.ts` — global JSON config, masking, env mapping.
 - `src/config/company.config.ts` — builds the runtime config, agent map, skill registry.
 - `src/skills/` — third-party skill loader (`SKILL.md` discovery, frontmatter parsing, registry).
 - `src/cli/` — command routing, config commands, skill commands, slash suggestions,

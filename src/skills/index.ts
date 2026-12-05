@@ -4,12 +4,12 @@
  * A skill is a Markdown instruction pack. Skills can be:
  *   - declared inline in the global JSON (`skills.<id>.instructions`),
  *   - pointed at a file/directory (`skills.<id>.path`), or
- *   - discovered on disk from `<dir>/.atma/skills/<id>/SKILL.md`.
+ *   - discovered on disk from `<dir>/.tapplack/skills/<id>/SKILL.md`.
  *
  * Discovery order (later wins):
- *   ~/.atma/skills
- *   <cwd>/.atma/skills
- *   <workspace>/.atma/skills
+ *   ~/.tapplack/skills
+ *   <cwd>/.tapplack/skills
+ *   <workspace>/.tapplack/skills
  *   config-defined skills
  *
  * The loader is synchronous because `loadCompanyConfig()` is synchronous and is
@@ -20,8 +20,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { expandHome, isSkillId } from '../config/atma.config.js';
-import type { AtmaSkillSettings } from '../config/atma.config.js';
+import { expandHome, isSkillId } from '../config/tapplack.config.js';
+import type { TapplackSkillSettings } from '../config/tapplack.config.js';
 import type { SkillDefinition } from '../types.js';
 
 const MAX_INSTRUCTIONS_CHARS = 40_000;
@@ -195,15 +195,15 @@ export function discoverSkills(dir: string): SkillDefinition[] {
  * override metadata of discovered skills, or disable one entirely.
  */
 export function buildSkillRegistry(
-  settings: Record<string, AtmaSkillSettings>,
+  settings: Record<string, TapplackSkillSettings>,
   workspaceDir: string,
 ): Record<string, SkillDefinition> {
   const registry: Record<string, SkillDefinition> = {};
 
   const discoveryDirs = [
-    join(homedir(), '.atma', 'skills'),
-    join(process.cwd(), '.atma', 'skills'),
-    join(workspaceDir, '.atma', 'skills'),
+    join(homedir(), '.tapplack', 'skills'),
+    join(process.cwd(), '.tapplack', 'skills'),
+    join(workspaceDir, '.tapplack', 'skills'),
   ];
   for (const dir of discoveryDirs) {
     for (const skill of discoverSkills(dir)) registry[skill.id] = skill;

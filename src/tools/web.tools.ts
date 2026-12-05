@@ -18,7 +18,7 @@ const DEFAULT_MAX_CHARS = 8000;
 const MAX_MAX_CHARS = 50_000;
 const REQUEST_TIMEOUT_MS = 20_000;
 const USER_AGENT =
-  'Mozilla/5.0 (compatible; AtmaAgent/1.0; +https://atma-agent.local)';
+  'Mozilla/5.0 (compatible; TapplackAgent/1.0; +https://tapplack-agent.local)';
 
 function ok(name: string, toolCallId: string, content: string): ToolResult {
   return { toolCallId, name, ok: true, content };

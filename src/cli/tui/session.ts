@@ -1,0 +1,636 @@
+/**
+ * High-level TUI session: owns the view store, the full-screen writer, the
+ * custom input bar, the execution heartbeat, and the logger bridge.
+ *
+ * Unlike the first iteration, the session always owns the screen while active
+ * (including while idle/waiting for input). Every update repaints the same
+ * fixed viewport, so banners and command output never accumulate downwards.
+ */
+
+import { execSync } from 'node:child_process';
+import type { Logger } from '../../utils/logger.js';
+import {
+  ViewStore,
+  VIEW_ORDER,
+  type ApprovalState,
+  type ExecPhase,
+  type ExecutionState,
+  type ProviderState,
+  type TuiLogLevel,
+  type ViewId,
+} from './state.js';
+import { CHROME_ROWS, renderFrame, type Frame } from './layout.js';
+import { ViewportScreen } from './screen.js';
+import { Throttler } from './throttle.js';
+import { InputLine, commonPrefix, decodeKeys, type KeyToken } from './input.js';
+import { completeSlash } from '../slash.js';
+
+export interface TuiSessionOptions {
+  enabled?: boolean;
+  intervalMs?: number;
+  maxLogs?: number;
+  maxOutput?: number;
+  autoView?: boolean;
+  out?: (text: string) => void;
+  columns?: () => number;
+  rows?: () => number;
+  now?: () => number;
+}
+
+export class TuiSession {
+  readonly store: ViewStore;
+  private readonly screen: ViewportScreen;
+  private readonly throttler: Throttler;
+  private readonly out: (text: string) => void;
+  private readonly clock: () => number;
+  private readonly columns: () => number;
+  private readonly rows: () => number;
+  private readonly enabledFlag: boolean;
+
+  private readonly inputLine = new InputLine();
+  private logger: Logger | null = null;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private started = false;
+  private pendingRead: ((value: string) => void) | null = null;
+  private inputLabel = 'you › ';
+  private suggestions: string[] = [];
+
+  private menuMode = false;
+  private menuPreviousView: ViewId = 'main';
+  private menuResolve: (() => void) | null = null;
+
+  private dataHandler: ((chunk: Buffer) => void) | null = null;
+  private resizeHandler: (() => void) | null = null;
+  private exitHandler: (() => void) | null = null;
+  private abortHandler: (() => void) | null = null;
+  private previousRaw = false;
+  /** True when we own echo suppression (only relevant on TTY/Unix). */
+  private echoDisabled = false;
+
+  constructor(options: TuiSessionOptions = {}) {
+    this.out = options.out ?? ((text) => process.stdout.write(text));
+    this.clock = options.now ?? (() => Date.now());
+    this.columns = options.columns ?? (() => process.stdout.columns ?? 80);
+    this.rows = options.rows ?? (() => process.stdout.rows ?? 24);
+    this.enabledFlag =
+      options.enabled ??
+      (Boolean(process.stdout.isTTY) &&
+        process.env['TAPPLACK_NO_TUI'] !== '1' &&
+        process.env['TERM'] !== 'dumb');
+
+    this.store = new ViewStore({
+      maxLogs: options.maxLogs,
+      maxOutput: options.maxOutput,
+      autoView: options.autoView,
+      now: this.clock,
+    });
+    this.screen = new ViewportScreen({
+      out: this.out,
+      enabled: this.enabledFlag,
+    });
+    this.throttler = new Throttler(() => this.renderNow(), options.intervalMs ?? 80);
+  }
+
+  get enabled(): boolean {
+    return this.enabledFlag;
+  }
+
+  /** True while a command/task is executing. */
+  get isActive(): boolean {
+    return this.store.state.execution.active;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Lifecycle                                                              */
+  /* ---------------------------------------------------------------------- */
+
+  /** Take ownership of the terminal (alt screen + raw keys). Idempotent. */
+  start(): void {
+    if (!this.enabledFlag || this.started) return;
+    this.started = true;
+    this.screen.begin();
+    this.logger?.setTerminalOutput(false);
+
+    this.resizeHandler = (): void => this.renderNow();
+    process.stdout.on('resize', this.resizeHandler);
+
+    this.exitHandler = (): void => this.restoreTerminal();
+    process.on('exit', this.exitHandler);
+
+    this.dataHandler = (chunk: Buffer): void => this.handleData(chunk.toString('utf8'));
+    process.stdin.on('data', this.dataHandler);
+    this.previousRaw = Boolean(process.stdin.isRaw);
+    try {
+      process.stdin.setRawMode(true);
+    } catch {
+      /* not a TTY after all */
+    }
+    process.stdin.resume();
+    this.disableEcho();
+    this.renderNow();
+  }
+
+  dispose(): void {
+    this.stopHeartbeat();
+    this.resolveRead('');
+    this.finishMenu(true);
+    this.throttler.cancel();
+
+    if (this.dataHandler) {
+      process.stdin.off('data', this.dataHandler);
+      this.dataHandler = null;
+      // Stop the input stream so Node.js does not keep waiting on a TTY stdin
+      // after the TUI gives up the terminal.
+      try {
+        process.stdin.pause();
+      } catch {
+        /* best effort */
+      }
+    }
+    if (this.resizeHandler) {
+      process.stdout.off('resize', this.resizeHandler);
+      this.resizeHandler = null;
+    }
+    if (this.exitHandler) {
+      process.off('exit', this.exitHandler);
+      this.exitHandler = null;
+    }
+    this.restoreTerminal();
+    this.restoreEcho();
+    this.logger?.setTerminalOutput(true);
+    this.started = false;
+  }
+
+  private restoreTerminal(): void {
+    try {
+      process.stdin.setRawMode(this.previousRaw);
+    } catch {
+      /* not a TTY */
+    }
+    this.screen.end();
+  }
+
+  /** Suppress terminal echo so typed characters are not shown twice (once by the
+   *  terminal, once by our in-place viewport repaint). Best-effort: Unix via
+   *  `stty`, silent no-op elsewhere. */
+  private disableEcho(): void {
+    if (this.echoDisabled) return;
+    try {
+      execSync('stty -echo < /dev/tty', { stdio: 'ignore' });
+      this.echoDisabled = true;
+    } catch {
+      /* echo may not be controllable (Windows, non-TTY, no stty, etc.) */
+    }
+  }
+
+  /** Restore terminal echo after the TUI gives up the terminal. */
+  private restoreEcho(): void {
+    if (!this.echoDisabled) return;
+    try {
+      execSync('stty echo < /dev/tty', { stdio: 'ignore' });
+      this.echoDisabled = false;
+    } catch {
+      /* best effort */
+    }
+  }
+
+  /** Bridge a Logger into the log ring and keep its direct stream muted. */
+  attachLogger(logger: Logger): void {
+    if (this.logger === logger) return;
+    this.logger = logger;
+    logger.addSink((line) => this.captureLogLine(line));
+    if (this.enabledFlag) logger.setTerminalOutput(false);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Output capture                                                         */
+  /* ---------------------------------------------------------------------- */
+
+  /** Capture user-facing output for MAIN/EXECUTION and the log inspector. */
+  capture(text: string, level: TuiLogLevel = 'info', source = 'cli'): void {
+    this.store.pushOutput(text);
+    this.store.pushLog(level, source, text);
+    this.schedule();
+  }
+
+  /** Capture a plain logger line into the log inspector only. */
+  captureLogLine(line: string): void {
+    const match = /^\d{2}:\d{2}:\d{2}\s+(DBG|INF|WRN|ERR|OK)\s+\[([^\]]+)\]\s?(.*)$/u.exec(line);
+    if (!match) {
+      this.store.pushLog('info', 'log', line);
+      this.schedule();
+      return;
+    }
+    const tag = match[1];
+    const level: TuiLogLevel =
+      tag === 'DBG' ? 'debug' : tag === 'WRN' ? 'warn' : tag === 'ERR' ? 'error' : tag === 'OK' ? 'success' : 'info';
+    this.store.pushLog(level, match[2] ?? 'log', match[3] ?? '');
+    this.schedule();
+  }
+
+  setProvider(patch: Partial<ProviderState>): void {
+    this.store.setProvider(patch);
+    this.schedule();
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Execution / approval / views                                           */
+  /* ---------------------------------------------------------------------- */
+
+  updateExecution(patch: Partial<ExecutionState>): void {
+    this.store.updateExecution(patch);
+    this.schedule();
+  }
+
+  beginExecution(label: string, agent?: string): void {
+    this.store.beginExecution(label, agent);
+    this.store.setPrompting(false);
+    this.logger?.setTerminalOutput(false);
+    this.startHeartbeat();
+    this.renderNow();
+  }
+
+  endExecution(phase: ExecPhase, elapsedMs?: number): void {
+    this.stopHeartbeat();
+    this.store.endExecution(phase, elapsedMs);
+    this.store.setView('main');
+    this.renderNow();
+  }
+
+  addErrorLog(path: string, summary: string, command?: string): void {
+    const ref = this.store.addError(path, summary, command);
+    this.store.pushLog('error', ref.summary || 'error', `[ERROR LOG SAVED TO: ${path}] ${ref.summary}`);
+    this.schedule();
+  }
+
+  openApproval(info: Omit<ApprovalState, 'pending'>): void {
+    this.store.openApproval(info);
+    this.schedule();
+  }
+
+  resolveApproval(): void {
+    this.store.resolveApproval();
+    this.schedule();
+  }
+
+  setView(view: ViewId): void {
+    this.store.setView(view);
+    if (this.enabledFlag) this.renderNow();
+    else this.viewOnce();
+  }
+
+  cycleView(delta = 1): ViewId {
+    const view = this.store.cycleView(delta);
+    if (this.enabledFlag) this.renderNow();
+    else this.viewOnce();
+    return view;
+  }
+
+  scrollLogs(delta: number): void {
+    this.store.scrollLogs(delta);
+    this.renderNow();
+  }
+
+  scrollMain(delta: number): void {
+    this.store.scrollMain(delta);
+    this.renderNow();
+  }
+
+  /** Render the current view once (in place on a TTY, appended otherwise). */
+  viewOnce(): void {
+    const frame = this.buildFrame();
+    if (this.enabledFlag) this.screen.render(frame);
+    else this.screen.renderOnce(frame.lines);
+  }
+
+  menuSelect(): ViewId {
+    return VIEW_ORDER[this.store.state.menuIndex] ?? 'main';
+  }
+
+  /** Allow the app to abort a running task on Ctrl+C (raw mode swallows SIGINT). */
+  setAbortHandler(handler: (() => void) | null): void {
+    this.abortHandler = handler;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Prompt                                                                 */
+  /* ---------------------------------------------------------------------- */
+
+  /** Show the input bar and resolve with the next submitted line. */
+  readLine(label: string): Promise<string> {
+    if (!this.enabledFlag) return Promise.resolve('');
+    if (!this.started) this.start();
+    this.resolveRead('');
+    this.inputLabel = label;
+    this.inputLine.reset();
+    this.suggestions = [];
+    this.store.setPrompting(true);
+    this.syncInput();
+    this.renderNow();
+    return new Promise<string>((resolve) => {
+      this.pendingRead = resolve;
+    });
+  }
+
+  /** Stop accepting input while the agent runs; the frame keeps repainting. */
+  pauseInput(): void {
+    this.store.setPrompting(false);
+    this.suggestions = [];
+    this.syncInput();
+    this.renderNow();
+  }
+
+  /** Re-enable the input bar; the next `readLine` owns the label/buffer. */
+  resumeInput(): void {
+    /* the following readLine() sets prompting again */
+  }
+
+  /** Modal page picker used by `/menu` and Ctrl+G. */
+  async menu(): Promise<void> {
+    if (!this.enabledFlag) {
+      this.setView('menu');
+      return;
+    }
+    this.openMenu();
+    await new Promise<void>((resolve) => {
+      this.menuResolve = resolve;
+    });
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Rendering                                                              */
+  /* ---------------------------------------------------------------------- */
+
+  private schedule(): void {
+    if (!this.enabledFlag) return;
+    this.throttler.schedule();
+  }
+
+  private renderNow(): void {
+    if (!this.enabledFlag) return;
+    const frame = this.buildFrame();
+    this.screen.render(frame);
+  }
+
+  private buildFrame(): Frame {
+    const { width, height } = this.size();
+    return renderFrame(this.store.state, { width, height, now: this.clock() });
+  }
+
+  private size(): { width: number; height: number } {
+    const columns = Math.max(20, this.columns() || 80);
+    const rows = Math.max(6, this.rows() || 24);
+    return { width: columns, height: rows };
+  }
+
+  private pageSize(): number {
+    return Math.max(3, this.size().height - CHROME_ROWS);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Input                                                                  */
+  /* ---------------------------------------------------------------------- */
+
+  private handleData(text: string): void {
+    for (const key of decodeKeys(text)) this.handleKey(key);
+  }
+
+  private handleKey(key: KeyToken): void {
+    if (this.menuMode) {
+      this.handleMenuKey(key);
+      return;
+    }
+
+    if (key.type === 'ctrl-c') {
+      if (this.store.state.execution.active) this.abortHandler?.();
+      else if (this.store.state.prompting) {
+        this.inputLine.reset();
+        this.suggestions = [];
+        this.syncInput();
+        this.renderNow();
+      }
+      return;
+    }
+
+    if (key.type === 'ctrl-d') {
+      if (this.store.state.prompting) this.submit('/exit');
+      return;
+    }
+
+    if (key.type === 'ctrl-g') {
+      if (this.store.state.prompting) this.openMenu();
+      return;
+    }
+
+    if (key.type === 'pageup') {
+      this.scrollActive(this.pageSize());
+      return;
+    }
+    if (key.type === 'pagedown') {
+      this.scrollActive(-this.pageSize());
+      return;
+    }
+
+    if (!this.store.state.prompting) return;
+
+    switch (key.type) {
+      case 'text':
+        this.inputLine.insert(key.text);
+        this.suggestions = [];
+        break;
+      case 'backspace':
+        this.inputLine.backspace();
+        this.suggestions = [];
+        break;
+      case 'delete':
+        this.inputLine.deleteForward();
+        this.suggestions = [];
+        break;
+      case 'left':
+        this.inputLine.left();
+        break;
+      case 'right':
+        this.inputLine.right();
+        break;
+      case 'home':
+        this.inputLine.home();
+        break;
+      case 'end':
+        this.inputLine.end();
+        break;
+      case 'up':
+        this.inputLine.historyUp();
+        break;
+      case 'down':
+        this.inputLine.historyDown();
+        break;
+      case 'tab':
+        this.complete();
+        break;
+      case 'shift-tab':
+        this.store.cycleView(-1);
+        break;
+      case 'esc':
+        this.suggestions = [];
+        break;
+      case 'enter':
+        this.submit();
+        return;
+      default:
+        return;
+    }
+
+    this.syncInput();
+    this.renderNow();
+  }
+
+  private scrollActive(delta: number): void {
+    if (this.store.state.view === 'logs') this.store.scrollLogs(delta);
+    else if (this.store.state.view === 'main' || this.store.state.view === 'execution') {
+      this.store.scrollMain(delta);
+    }
+    this.renderNow();
+  }
+
+  private complete(): void {
+    const [matches] = completeSlash(this.inputLine.value);
+    const unique = [...new Set(matches)];
+    if (unique.length === 0) {
+      this.suggestions = [];
+      this.syncInput();
+      this.renderNow();
+      return;
+    }
+    if (unique.length === 1) {
+      this.inputLine.complete(unique[0] ?? this.inputLine.value);
+      this.suggestions = [];
+    } else {
+      const prefix = commonPrefix(unique);
+      if (prefix.length > this.inputLine.value.length) this.inputLine.complete(prefix);
+      this.suggestions = unique.slice(0, 6);
+    }
+    this.syncInput();
+    this.renderNow();
+  }
+
+  private submit(value?: string): void {
+    if (value !== undefined) this.inputLine.setValue(value);
+    const submitted = this.inputLine.value;
+    this.inputLine.remember(submitted);
+    this.inputLine.setValue('');
+    this.store.setPrompting(false);
+    this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
+    const resolve = this.pendingRead;
+    this.pendingRead = null;
+    this.renderNow();
+    resolve?.(submitted);
+  }
+
+  private resolveRead(value: string): void {
+    const resolve = this.pendingRead;
+    this.pendingRead = null;
+    if (resolve) resolve(value);
+  }
+
+  private syncInput(): void {
+    this.store.setInput({
+      label: this.inputLabel,
+      value: this.inputLine.value,
+      cursor: this.inputLine.cursor,
+      suggestions: this.suggestions,
+    });
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Menu                                                                   */
+  /* ---------------------------------------------------------------------- */
+
+  private openMenu(): void {
+    this.menuMode = true;
+    this.menuPreviousView = this.store.state.view;
+    this.store.setView('menu');
+    this.store.setPrompting(false);
+    this.renderNow();
+  }
+
+  private closeMenu(selected?: ViewId): void {
+    this.menuMode = false;
+    this.store.setView(selected ?? this.menuPreviousView);
+    if (this.pendingRead) this.store.setPrompting(true);
+    this.renderNow();
+    const resolve = this.menuResolve;
+    this.menuResolve = null;
+    resolve?.();
+  }
+
+  /** Finish the menu without drawing (used by dispose). */
+  private finishMenu(resolve: boolean): void {
+    if (!this.menuMode) return;
+    this.menuMode = false;
+    if (resolve) this.menuResolve?.();
+    this.menuResolve = null;
+  }
+
+  private handleMenuKey(key: KeyToken): void {
+    switch (key.type) {
+      case 'up':
+        this.store.moveMenu(-1);
+        this.renderNow();
+        break;
+      case 'down':
+        this.store.moveMenu(1);
+        this.renderNow();
+        break;
+      case 'enter':
+        this.closeMenu(this.menuSelect());
+        break;
+      case 'esc':
+      case 'ctrl-c':
+        this.closeMenu();
+        break;
+      case 'shift-tab':
+        this.store.cycleView(-1);
+        this.renderNow();
+        break;
+      case 'tab':
+        this.store.cycleView(1);
+        this.renderNow();
+        break;
+      case 'text': {
+        if (key.text === 'q') {
+          this.closeMenu();
+          break;
+        }
+        const digit = Number(key.text);
+        const target = Number.isInteger(digit) ? VIEW_ORDER[digit - 1] : undefined;
+        if (target) this.closeMenu(target);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Heartbeat                                                              */
+  /* ---------------------------------------------------------------------- */
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    const handle = setInterval(() => {
+      const ex = this.store.state.execution;
+      if (!ex.active) return;
+      this.store.updateExecution({ elapsedMs: Math.max(0, this.clock() - ex.startedAt) });
+      this.schedule();
+    }, 200);
+    handle.unref();
+    this.heartbeat = handle;
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat) {
+      clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+  }
+}

@@ -10,10 +10,10 @@ import {
   isAgentId,
   isSkillId,
   isSkillMode,
-  loadAtmaConfig,
-  saveAtmaConfig,
-} from '../config/atma.config.js';
-import type { AtmaGlobalConfig } from '../config/atma.config.js';
+  loadTapplackConfig,
+  saveTapplackConfig,
+} from '../config/tapplack.config.js';
+import type { TapplackGlobalConfig } from '../config/tapplack.config.js';
 import { loadCompanyConfig } from '../config/company.config.js';
 import type { CompanyConfig, SkillMode } from '../types.js';
 import {
@@ -39,12 +39,12 @@ export function renderSkills(config: CompanyConfig): string {
       '',
       'Add a third-party skill by creating:',
       `  ${paint('<skills-dir>/my-skill/SKILL.md', 'bold')}`,
-      '  ~/.atma/skills/my-skill/SKILL.md      (global)',
-      '  ./.atma/skills/my-skill/SKILL.md      (project)',
-      '  <workspace>/.atma/skills/my-skill/SKILL.md',
+      '  ~/.tapplack/skills/my-skill/SKILL.md      (global)',
+      '  ./.tapplack/skills/my-skill/SKILL.md      (project)',
+      '  <workspace>/.tapplack/skills/my-skill/SKILL.md',
       '',
       'Or declare one inline:',
-      `  ${paint('atma config skill add my-skill --instructions "..."', 'bold')}`,
+      `  ${paint('tapplack config skill add my-skill --instructions "..."', 'bold')}`,
     );
   } else {
     for (const skill of registry) {
@@ -156,7 +156,7 @@ export function renderSkillsHelp(): string {
       `${paint('auto', 'bold')}    the model sees a catalogue and calls \`use_skill\` on demand.`,
       '        Convenient, but each load is an extra tool round and can cost more tokens.',
       '',
-      `Third-party skills are plain Markdown: ${paint('~/.atma/skills/<id>/SKILL.md', 'bold')}`,
+      `Third-party skills are plain Markdown: ${paint('~/.tapplack/skills/<id>/SKILL.md', 'bold')}`,
     ],
     { width, tone: 'cyan' },
   );
@@ -168,17 +168,17 @@ export function renderSkillsHelp(): string {
 
 export function addSkillFromPath(id: string, path: string): void {
   assertSkillId(id);
-  const { config, path: configPath } = loadAtmaConfig();
+  const { config, path: configPath } = loadTapplackConfig();
   const existing = config.skills[id] ?? {};
   config.skills[id] = { ...existing, path, enabled: true };
-  saveAtmaConfig(config, configPath);
+  saveTapplackConfig(config, configPath);
   stdout.write(`${paint('OK', 'bold', 'brightGreen')} skills.${id}.path = ${path}\n`);
 }
 
 export function addInlineSkill(id: string, instructions: string, description?: string): void {
   assertSkillId(id);
   if (!instructions.trim()) throw new Error('Skill instructions cannot be empty');
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const existing = config.skills[id] ?? {};
   config.skills[id] = {
     ...existing,
@@ -186,7 +186,7 @@ export function addInlineSkill(id: string, instructions: string, description?: s
     ...(description ? { description } : {}),
     enabled: true,
   };
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   stdout.write(
     `${paint('OK', 'bold', 'brightGreen')} skills.${id}.instructions = ${truncateVisible(
       instructions.replace(/\s+/g, ' '),
@@ -197,7 +197,7 @@ export function addInlineSkill(id: string, instructions: string, description?: s
 
 export function removeSkill(id: string | undefined): void {
   assertSkillId(id);
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   if (!config.skills[id]) throw new Error(`Unknown skill "${id}"`);
   delete config.skills[id];
   for (const [agentId, agent] of Object.entries(config.agents)) {
@@ -206,7 +206,7 @@ export function removeSkill(id: string | undefined): void {
     if (agent.skills.length === 0 && agent.skillMode === 'manual') agent.skillMode = 'off';
     stdout.write(`${paint('  detached', 'dim')} from ${agentId}\n`);
   }
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   stdout.write(`${paint('OK', 'bold', 'brightGreen')} removed skill ${id}\n`);
 }
 
@@ -215,10 +215,10 @@ export function bindSkill(
   skillId: string | undefined,
   attach: boolean,
 ): void {
-  assertAgentId(agentId, loadAtmaConfig().config);
+  assertAgentId(agentId, loadTapplackConfig().config);
   assertSkillId(skillId);
 
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const agent = config.agents[agentId];
   if (!agent) throw new Error(`Unknown agent "${agentId}"`);
 
@@ -243,7 +243,7 @@ export function bindSkill(
     agent.skillMode = 'off';
   }
 
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   stdout.write(
     `${paint('OK', 'bold', 'brightGreen')} ${attach ? 'attached' : 'detached'} ${skillId} ${
       attach ? 'to' : 'from'
@@ -255,11 +255,11 @@ export function setAgentSkillMode(
   agentId: string | undefined,
   modeRaw: string | undefined,
 ): void {
-  assertAgentId(agentId, loadAtmaConfig().config);
+  assertAgentId(agentId, loadTapplackConfig().config);
   const mode = (modeRaw ?? '').toLowerCase();
   if (!isSkillMode(mode)) throw new Error('Skill mode must be off | manual | auto');
 
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const agent = config.agents[agentId];
   if (!agent) throw new Error(`Unknown agent "${agentId}"`);
   agent.skillMode = mode;
@@ -279,7 +279,7 @@ export function setAgentSkillMode(
     );
   }
 
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   stdout.write(`${paint('OK', 'bold', 'brightGreen')} agents.${agentId}.skillMode = ${mode}\n`);
 }
 
@@ -364,7 +364,7 @@ function parseFlags(args: string[]): {
   return { positional, flags };
 }
 
-function knownSkillIds(config: AtmaGlobalConfig): Set<string> {
+function knownSkillIds(config: TapplackGlobalConfig): Set<string> {
   const ids = new Set(Object.keys(config.skills));
   for (const id of Object.keys(loadCompanyConfig().skills)) ids.add(id);
   return ids;
@@ -380,7 +380,7 @@ function assertSkillId(id: string | undefined): asserts id is string {
 
 function assertAgentId(
   id: string | undefined,
-  config: AtmaGlobalConfig,
+  config: TapplackGlobalConfig,
 ): asserts id is string {
   if (!id || !isAgentId(id) || !config.agents[id]) {
     throw new Error(

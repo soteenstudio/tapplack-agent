@@ -1,9 +1,9 @@
 /**
- * Code-level defaults for the Atma Agent workflow.
+ * Code-level defaults for the Tapplack Agent workflow.
  *
  * Defaults are single-agent; a multi-agent pipeline is opt-in. Operators tune
- * the live values in the global JSON file (`~/.atma/config.json`, see
- * `atma config`):
+ * the live values in the global JSON file (`~/.tapplack/config.json`, see
+ * `tapplack config`):
  *   - identity & mission
  *   - provider catalogue (endpoint, model default, key env var)
  *   - mode, single agent, final agent, agents (arbitrary ids), workflow order
@@ -15,8 +15,8 @@
  */
 
 import { env } from './env.js';
-import { agentEnvPrefix, isSkillMode, loadAtmaConfig } from './atma.config.js';
-import type { AtmaAgentSettings } from './atma.config.js';
+import { agentEnvPrefix, isSkillMode, loadTapplackConfig } from './tapplack.config.js';
+import type { TapplackAgentSettings } from './tapplack.config.js';
 import { buildSkillRegistry } from '../skills/index.js';
 import type {
   AgentMode,
@@ -157,7 +157,7 @@ const RESEARCH_TOOLS: ToolName[] = [
 export const DEFAULT_AGENTS: Readonly<Record<string, RoleConfig>> = {
   assistant: {
     id: 'assistant',
-    title: 'Atma Assistant',
+    title: 'Tapplack Assistant',
     division: 'General',
     provider: 'gemini',
     fallback: ['anthropic', 'openrouter', 'groq', 'ollama'],
@@ -317,7 +317,7 @@ function applyRoleOverrides(role: RoleConfig): RoleConfig {
  * defaults only fill in what the operator left out. Unknown agents get safe
  * defaults (no tools) so adding an agent never silently grants file access.
  */
-function toRoleConfig(id: string, settings: AtmaAgentSettings | undefined): RoleConfig {
+function toRoleConfig(id: string, settings: TapplackAgentSettings | undefined): RoleConfig {
   const builtIn = DEFAULT_AGENTS[id];
 
   const role: RoleConfig = {
@@ -349,7 +349,7 @@ function toRoleConfig(id: string, settings: AtmaAgentSettings | undefined): Role
 }
 
 export function loadCompanyConfig(): CompanyConfig {
-  const global = loadAtmaConfig().config;
+  const global = loadTapplackConfig().config;
 
   const roles: Record<RoleId, RoleConfig> = {};
   for (const [id, settings] of Object.entries(global.agents)) {
@@ -359,18 +359,18 @@ export function loadCompanyConfig(): CompanyConfig {
   const isEnabled = (id: string): boolean =>
     Boolean(roles[id]) && roles[id]?.enabled !== false;
 
-  const modeRaw = env.get('ATMA_MODE', global.mode) ?? global.mode;
+  const modeRaw = env.get('TAPPLACK_MODE', global.mode) ?? global.mode;
   const mode: AgentMode = modeRaw === 'multi' ? 'multi' : 'single';
 
-  const singleRaw = env.get('ATMA_SINGLE_AGENT', global.singleAgent) ?? global.singleAgent;
+  const singleRaw = env.get('TAPPLACK_SINGLE_AGENT', global.singleAgent) ?? global.singleAgent;
   const singleAgent = isEnabled(singleRaw)
     ? singleRaw
     : (Object.keys(roles).find(isEnabled) ?? 'assistant');
 
-  const finalRaw = env.get('ATMA_FINAL_AGENT') ?? global.finalAgent ?? '';
+  const finalRaw = env.get('TAPPLACK_FINAL_AGENT') ?? global.finalAgent ?? '';
   const finalAgent = finalRaw && isEnabled(finalRaw) ? finalRaw : null;
 
-  const orderRaw = env.get('ATMA_WORKFLOW_ORDER');
+  const orderRaw = env.get('TAPPLACK_WORKFLOW_ORDER');
   const requestedOrder = orderRaw
     ? orderRaw.split(',').map((id) => id.trim()).filter(Boolean)
     : [...global.workflowOrder];
@@ -386,7 +386,10 @@ export function loadCompanyConfig(): CompanyConfig {
     mode,
     singleAgent,
     finalAgent,
-    providers: [...PROVIDERS],
+    providers: PROVIDERS.map((p) => ({
+      ...p,
+      model: global.providers[p.id]?.model,
+    })),
     skills,
     roles,
     workflowOrder,

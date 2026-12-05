@@ -10,7 +10,7 @@ import type { IntentResult } from '../core/intent.js';
 import type { QuickAnswer } from '../core/quick-answer.js';
 import type { ProviderFactory } from '../providers/provider.factory.js';
 import type { CompanyConfig } from '../types.js';
-import type { AtmaGlobalConfig } from '../config/atma.config.js';
+import type { TapplackGlobalConfig } from '../config/tapplack.config.js';
 import {
   arrow,
   box,
@@ -151,7 +151,7 @@ function modeLabel(config: CompanyConfig): string {
 export function renderProviderStatus(
   config: CompanyConfig,
   factory: ProviderFactory,
-  globalConfig: AtmaGlobalConfig,
+  globalConfig: TapplackGlobalConfig,
   configPath: string,
 ): string {
   const width = contentWidth(104);
@@ -225,7 +225,7 @@ export function renderProviderStatus(
       ? paint('Ready. Fallbacks are tried left to right.', 'dim')
       : ready
         ? paint('Only keyless providers are available. Start Ollama or add a hosted key.', 'yellow')
-        : paint('No provider has a key yet. Run `atma config key <provider>`.', 'yellow'),
+        : paint('No provider has a key yet. Run `tapplack config key <provider>`.', 'yellow'),
   );
 
   return box('PROVIDER ROUTING', lines, { width, tone: ready ? 'cyan' : 'yellow' });
@@ -233,7 +233,7 @@ export function renderProviderStatus(
 
 export function renderDoctor(
   config: CompanyConfig,
-  globalConfig: AtmaGlobalConfig,
+  globalConfig: TapplackGlobalConfig,
   configPath: string,
 ): string {
   const width = contentWidth(96);
@@ -551,23 +551,23 @@ export function renderIntentReply(intent: IntentResult): string {
 
   if (intent.kind === 'chat') {
     return box(
-      'ATMA',
+      'TAPPLACK',
       id
         ? [
-            'Halo. Saya Atma.',
+            'Halo. Saya Tapplack.',
             'Sapaan tidak saya jalankan sebagai workflow penuh, jadi tidak ada file yang dibuat dan tidak ada kuota yang terpakai.',
             '',
             'Kasih tugas konkret, misalnya:',
-            paint('  atma start "buat landing page todo di folder workspace"', 'bold'),
+            paint('  tapplack start "buat landing page todo di folder workspace"', 'bold'),
             '',
             paint('Mau tetap paksa jalan? tambahkan --force.', 'dim'),
           ]
         : [
-            'Hey. I am Atma.',
+            'Hey. I am Tapplack.',
             'Small talk does not run the full workflow, so no files are written and no quota is spent.',
             '',
             'Give me a concrete task, for example:',
-            paint('  atma start "build a todo landing page in the workspace"', 'bold'),
+            paint('  tapplack start "build a todo landing page in the workspace"', 'bold'),
             '',
             paint('Want to force it anyway? add --force.', 'dim'),
           ],
@@ -580,7 +580,7 @@ export function renderIntentReply(intent: IntentResult): string {
       id ? 'KEMAMPUAN' : 'CAPABILITIES',
       id
         ? [
-            'Saya Atma, CLI agent untuk mengerjakan task software.',
+            'Saya Tapplack, CLI agent untuk mengerjakan task software.',
             '',
             'Routing:',
             `${paint('chat / meta / vague', 'bold')}  dijawab lokal, 0 provider call`,
@@ -588,14 +588,14 @@ export function renderIntentReply(intent: IntentResult): string {
             `${paint('task nyata', 'bold')}            dijalankan oleh agent yang dikonfigurasi`,
             '',
             'Perintah:',
-            `${paint('atma start "task"', 'bold')}   jalankan task`,
-            `${paint('atma status', 'bold')}         cek provider`,
-            `${paint('atma config', 'bold')}         lihat/ubah config`,
-            `${paint('atma doctor', 'bold')}         diagnostik`,
-            `${paint('atma help', 'bold')}           bantuan`,
+            `${paint('tapplack start "task"', 'bold')}   jalankan task`,
+            `${paint('tapplack status', 'bold')}         cek provider`,
+            `${paint('tapplack config', 'bold')}         lihat/ubah config`,
+            `${paint('tapplack doctor', 'bold')}         diagnostik`,
+            `${paint('tapplack help', 'bold')}           bantuan`,
           ]
         : [
-            'I am Atma, a CLI agent for software tasks.',
+            'I am Tapplack, a CLI agent for software tasks.',
             '',
             'Routing:',
             `${paint('chat / meta / vague', 'bold')}  answered locally, 0 provider calls`,
@@ -603,11 +603,11 @@ export function renderIntentReply(intent: IntentResult): string {
             `${paint('real task', 'bold')}            run by the configured agent(s)`,
             '',
             'Commands:',
-            `${paint('atma start "task"', 'bold')}   run a task`,
-            `${paint('atma status', 'bold')}         check providers`,
-            `${paint('atma config', 'bold')}         inspect/edit config`,
-            `${paint('atma doctor', 'bold')}         diagnostics`,
-            `${paint('atma help', 'bold')}           help`,
+            `${paint('tapplack start "task"', 'bold')}   run a task`,
+            `${paint('tapplack status', 'bold')}         check providers`,
+            `${paint('tapplack config', 'bold')}         inspect/edit config`,
+            `${paint('tapplack doctor', 'bold')}         diagnostics`,
+            `${paint('tapplack help', 'bold')}           help`,
           ],
       { width, tone: 'cyan' },
     );
@@ -625,7 +625,7 @@ export function renderIntentReply(intent: IntentResult): string {
           `${unicodeBullet()} teknologi atau batasan penting`,
           '',
           'Contoh:',
-          paint('  atma start "buat halaman todo sederhana dengan HTML + Tailwind CDN di workspace"', 'bold'),
+          paint('  tapplack start "buat halaman todo sederhana dengan HTML + Tailwind CDN di workspace"', 'bold'),
           '',
           paint('Kalau memang mau saya menebak, jalankan dengan --force.', 'dim'),
         ]
@@ -638,7 +638,7 @@ export function renderIntentReply(intent: IntentResult): string {
           `${unicodeBullet()} any technology or constraint that matters`,
           '',
           'Example:',
-          paint('  atma start "build a simple todo page with HTML + Tailwind CDN in the workspace"', 'bold'),
+          paint('  tapplack start "build a simple todo page with HTML + Tailwind CDN in the workspace"', 'bold'),
           '',
           paint('If you really want me to guess, run it with --force.', 'dim'),
         ],
@@ -682,8 +682,8 @@ export function renderQuickAnswerError(intent: IntentResult, error: unknown): st
             .map((line) => paint(line, 'dim')),
           '',
           'Coba:',
-          `${paint('atma status', 'bold')}              cek provider`,
-          `${paint('atma config key gemini', 'bold')}    set API key`,
+          `${paint('tapplack status', 'bold')}              cek provider`,
+          `${paint('tapplack config key gemini', 'bold')}    set API key`,
         ]
       : [
           'This question needs one provider call, but no provider succeeded.',
@@ -695,8 +695,8 @@ export function renderQuickAnswerError(intent: IntentResult, error: unknown): st
             .map((line) => paint(line, 'dim')),
           '',
           'Try:',
-          `${paint('atma status', 'bold')}              check providers`,
-          `${paint('atma config key gemini', 'bold')}    set an API key`,
+          `${paint('tapplack status', 'bold')}              check providers`,
+          `${paint('tapplack config key gemini', 'bold')}    set an API key`,
         ],
     { width, tone: 'yellow' },
   );

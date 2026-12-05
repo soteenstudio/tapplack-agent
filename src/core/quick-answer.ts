@@ -22,7 +22,7 @@ export interface QuickAnswer {
   latencyMs: number;
 }
 
-const QUICK_ANSWER_PROMPT = `# ROLE: Atma quick answer
+const QUICK_ANSWER_PROMPT = `# ROLE: Tapplack quick answer
 Answer the user's question directly in the language they used.
 
 Rules:

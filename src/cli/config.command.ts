@@ -1,5 +1,5 @@
 /**
- * `atma config` — manage the global JSON configuration.
+ * `tapplack config` — manage the global JSON configuration.
  *
  * Secrets are masked on every read path. Values can be set directly with
  * dotted keys, through short aliases, or from the interactive menu.
@@ -13,7 +13,7 @@ import {
   ConfigError,
   PROVIDER_IDS,
   TOOL_NAMES,
-  getAtmaConfigPath,
+  getTapplackConfigPath,
   getConfigAtPath,
   isAgentId,
   isAgentMode,
@@ -23,14 +23,14 @@ import {
   isSkillId,
   isSkillMode,
   isToolName,
-  loadAtmaConfig,
+  loadTapplackConfig,
   maskConfigSecrets,
   maskSecret,
-  resetAtmaConfig,
-  saveAtmaConfig,
+  resetTapplackConfig,
+  saveTapplackConfig,
   setConfigAtPath,
-} from '../config/atma.config.js';
-import type { AtmaGlobalConfig, AtmaProviderSettings } from '../config/atma.config.js';
+} from '../config/tapplack.config.js';
+import type { TapplackGlobalConfig, TapplackProviderSettings } from '../config/tapplack.config.js';
 import type { ProviderId, SkillMode, ToolName } from '../types.js';
 import {
   SKILL_MODES,
@@ -88,7 +88,7 @@ const AGENT_FIELDS = new Set([
   'autoApply',
 ]);
 
-export async function configCommand(args: string[]): Promise<void> {
+export async function configCommand(args: string[], { tuiActive = false }: { tuiActive?: boolean } = {}): Promise<void> {
   const command = args[0];
 
   if (command === 'help' || command === '--help' || command === '-h') {
@@ -96,7 +96,7 @@ export async function configCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const configPath = getAtmaConfigPath();
+  const configPath = getTapplackConfigPath();
 
   if (command === 'path' || command === '--path') {
     stdout.write(`${configPath}\n`);
@@ -108,11 +108,11 @@ export async function configCommand(args: string[]): Promise<void> {
     if (existsSync(configPath) && !force) {
       stdout.write(
         `${paint('WRN', 'bold', 'yellow')} config already exists at ${configPath}\n` +
-          `${paint('     use `atma config init --force` to replace it with the template', 'dim')}\n`,
+          `${paint('     use `tapplack config init --force` to replace it with the template', 'dim')}\n`,
       );
       return;
     }
-    resetAtmaConfig(configPath);
+    resetTapplackConfig(configPath);
     stdout.write(
       `${paint('OK', 'bold', 'brightGreen')} wrote template to ${paint(configPath, 'bold')}\n`,
     );
@@ -120,12 +120,12 @@ export async function configCommand(args: string[]): Promise<void> {
   }
 
   if (command === 'edit' || command === '--edit' || command === 'open') {
-    if (!existsSync(configPath)) loadAtmaConfig();
+    if (!existsSync(configPath)) loadTapplackConfig();
     editConfig(configPath);
     return;
   }
 
-  const loaded = loadAtmaConfig();
+  const loaded = loadTapplackConfig();
   if (loaded.created) {
     stdout.write(
       `${paint('OK', 'bold', 'brightGreen')} created default config at ${paint(
@@ -136,8 +136,13 @@ export async function configCommand(args: string[]): Promise<void> {
   }
 
   if (!command) {
-    if (stdout.isTTY) {
+    if (stdout.isTTY && !tuiActive) {
       await configMenu();
+    } else if (stdout.isTTY && tuiActive) {
+      stdout.write(
+        `${paint('hint', 'dim')} Interactive config is not available in full-screen TUI mode.\n` +
+          `Edit ${paint(configPath, 'bold')} directly.\n\n`,
+      );
     } else {
       printConfig(loaded.config, loaded.path);
     }
@@ -183,7 +188,7 @@ export async function configCommand(args: string[]): Promise<void> {
 
     default:
       throw new Error(
-        `Unknown config command "${command}". Run \`atma config --help\` for usage.`,
+        `Unknown config command "${command}". Run \`tapplack config --help\` for usage.`,
       );
   }
 }
@@ -191,36 +196,36 @@ export async function configCommand(args: string[]): Promise<void> {
 function printConfigHelp(): void {
   stdout.write(
     `${box(
-      'ATMA CONFIG',
+      'TAPPLACK CONFIG',
       [
-        `${paint('atma config', 'bold', 'cyan')}                 show config (interactive on a TTY)`,
-        `${paint('atma config path', 'bold', 'cyan')}            print the active config path`,
-        `${paint('atma config show', 'bold', 'cyan')}            print a masked summary`,
-        `${paint('atma config init [--force]', 'bold', 'cyan')}  create / reset the JSON template`,
-        `${paint('atma config edit', 'bold', 'cyan')}            open the file in $EDITOR / notepad`,
-        `${paint('atma config get <key>', 'bold', 'cyan')}       read one dotted key`,
-        `${paint('atma config set <key> <value>', 'bold', 'cyan')}  update one dotted key`,
+        `${paint('tapplack config', 'bold', 'cyan')}                 show config (interactive on a TTY)`,
+        `${paint('tapplack config path', 'bold', 'cyan')}            print the active config path`,
+        `${paint('tapplack config show', 'bold', 'cyan')}            print a masked summary`,
+        `${paint('tapplack config init [--force]', 'bold', 'cyan')}  create / reset the JSON template`,
+        `${paint('tapplack config edit', 'bold', 'cyan')}            open the file in $EDITOR / notepad`,
+        `${paint('tapplack config get <key>', 'bold', 'cyan')}       read one dotted key`,
+        `${paint('tapplack config set <key> <value>', 'bold', 'cyan')}  update one dotted key`,
         '',
-        `${paint('atma config key <provider> [key]', 'bold', 'cyan')}    set an API key (masked input)`,
-        `${paint('atma config model <target> [model]', 'bold', 'cyan')}  set provider or agent model`,
-        `${paint('atma config provider <agent> [id]', 'bold', 'cyan')}   set an agent primary provider`,
-        `${paint('atma config workspace [path]', 'bold', 'cyan')}        show / set workspace path`,
-        `${paint('atma config skill ...', 'bold', 'cyan')}              manage third-party skills`,
+        `${paint('tapplack config key <provider> [key]', 'bold', 'cyan')}    set an API key (masked input)`,
+        `${paint('tapplack config model <target> [model]', 'bold', 'cyan')}  set provider or agent model`,
+        `${paint('tapplack config provider <agent> [id]', 'bold', 'cyan')}   set an agent primary provider`,
+        `${paint('tapplack config workspace [path]', 'bold', 'cyan')}        show / set workspace path`,
+        `${paint('tapplack config skill ...', 'bold', 'cyan')}              manage third-party skills`,
         '',
         paint('Examples', 'bold', 'blue'),
-        '  atma config key gemini',
-        '  atma config model gemini gemini-2.5-pro',
-        '  atma config provider cto anthropic',
-        '  atma config set agents.cto.fallback anthropic,groq',
-        '  atma config set mode multi',
-        '  atma config set singleAgent assistant',
-        '  atma config set workflowOrder ceo,cto,senior_engineer,qa_reviewer',
-        '  atma config set runtime.workspaceDir ./work',
-        '  atma config set agents.assistant.skills pdf,commit',
-        '  atma config set agents.assistant.skillMode manual',
-        '  atma config skill add pdf --path ~/.atma/skills/pdf',
+        '  tapplack config key gemini',
+        '  tapplack config model gemini gemini-2.5-pro',
+        '  tapplack config provider cto anthropic',
+        '  tapplack config set agents.cto.fallback anthropic,groq',
+        '  tapplack config set mode multi',
+        '  tapplack config set singleAgent assistant',
+        '  tapplack config set workflowOrder ceo,cto,senior_engineer,qa_reviewer',
+        '  tapplack config set runtime.workspaceDir ./work',
+        '  tapplack config set agents.assistant.skills pdf,commit',
+        '  tapplack config set agents.assistant.skillMode manual',
+        '  tapplack config skill add pdf --path ~/.tapplack/skills/pdf',
         '',
-        paint('Run `atma config` with no arguments for the interactive agent/skill editor.', 'dim'),
+        paint('Run `tapplack config` with no arguments for the interactive agent/skill editor.', 'dim'),
         paint('Custom agents live under `agents.<id>` in the JSON.', 'dim'),
         paint('Built-in ids: assistant, ceo, researcher, cto, senior_engineer, qa_reviewer.', 'dim'),
         `${paint('env overrides', 'bold', 'blue')}: GEMINI_API_KEY, ROLE_CEO_PROVIDER, ROLE_ASSISTANT_SKILL_MODE, ... win when set.`,
@@ -230,7 +235,7 @@ function printConfigHelp(): void {
   );
 }
 
-function listAgentIds(config: AtmaGlobalConfig): string[] {
+function listAgentIds(config: TapplackGlobalConfig): string[] {
   const ordered = [
     config.singleAgent,
     ...config.workflowOrder,
@@ -240,7 +245,7 @@ function listAgentIds(config: AtmaGlobalConfig): string[] {
   return [...new Set(ordered)].filter((id) => Boolean(config.agents[id]));
 }
 
-function printConfig(config: AtmaGlobalConfig, path: string): void {
+function printConfig(config: TapplackGlobalConfig, path: string): void {
   const width = contentWidth(104);
   const inner = width - 4;
   const masked = maskConfigSecrets(config);
@@ -279,7 +284,7 @@ function printConfig(config: AtmaGlobalConfig, path: string): void {
     const role = config.agents[id];
     if (!role) continue;
     const providerId = role.provider ?? config.defaultProvider;
-    const provider = config.providers[providerId] as AtmaProviderSettings | undefined;
+    const provider = config.providers[providerId] as TapplackProviderSettings | undefined;
     const model = role.model ?? provider?.model ?? '(default)';
     const fallback = role.fallback?.join(` ${arrow()} `) || '(none)';
     const state = role.enabled === false ? ` ${paint('(disabled)', 'dim')}` : '';
@@ -296,7 +301,7 @@ function printConfig(config: AtmaGlobalConfig, path: string): void {
   const declaredSkills = Object.entries(config.skills).sort(([a], [b]) => a.localeCompare(b));
   if (declaredSkills.length === 0) {
     skillLines.push(
-      `${paint('none declared', 'dim')} ${dot()} drop ${paint('~/.atma/skills/<id>/SKILL.md', 'bold')} or use ${paint('atma config skill add', 'bold')}`,
+      `${paint('none declared', 'dim')} ${dot()} drop ${paint('~/.tapplack/skills/<id>/SKILL.md', 'bold')} or use ${paint('tapplack config skill add', 'bold')}`,
     );
   } else {
     for (const [id, skill] of declaredSkills) {
@@ -322,14 +327,14 @@ function printConfig(config: AtmaGlobalConfig, path: string): void {
   }
 
   const endpointLines = PROVIDER_IDS.map((id) => {
-    const provider = config.providers[id] as AtmaProviderSettings | undefined;
+    const provider = config.providers[id] as TapplackProviderSettings | undefined;
     return `${paint(padVisible(id, 12), 'dim')} ${provider?.baseUrl ?? '(built in)'}`;
   });
 
   const runtime = config.runtime;
   const blocks = [
     box(
-      `ATMA AGENT ${dot()} GLOBAL CONFIG`,
+      `TAPPLACK AGENT ${dot()} GLOBAL CONFIG`,
       [
         ...keyValueLines('path', path, width, 8),
         ...keyValueLines('source', `global JSON ${dot()} env vars override when set`, width, 8),
@@ -381,7 +386,7 @@ function printConfig(config: AtmaGlobalConfig, path: string): void {
     ),
     '',
     paint(
-      `Edit with \`atma config edit\` ${dot()} set keys with \`atma config key <provider>\``,
+      `Edit with \`tapplack config edit\` ${dot()} set keys with \`tapplack config key <provider>\``,
       'dim',
     ),
   ];
@@ -391,11 +396,11 @@ function printConfig(config: AtmaGlobalConfig, path: string): void {
 
 function getValue(rawKey: string | undefined): void {
   if (!rawKey) {
-    printConfig(loadAtmaConfig({ fresh: true }).config, getAtmaConfigPath());
+    printConfig(loadTapplackConfig({ fresh: true }).config, getTapplackConfigPath());
     return;
   }
   const key = normalizeKey(rawKey);
-  const { config, path } = loadAtmaConfig({ fresh: true });
+  const { config, path } = loadTapplackConfig({ fresh: true });
   const value = getConfigAtPath(config, key);
   if (value === undefined) {
     throw new Error(`Unknown config key: ${key}`);
@@ -408,23 +413,23 @@ function getValue(rawKey: string | undefined): void {
 }
 
 function setValue(rawKey: string | undefined, rawValue: string[]): void {
-  if (!rawKey) throw new Error('Usage: atma config set <key> <value>');
+  if (!rawKey) throw new Error('Usage: tapplack config set <key> <value>');
   const key = normalizeKey(rawKey);
   const value = rawValue.join(' ').trim();
   if (value.length === 0 && !isSecretPath(key)) {
     throw new Error(`Missing value for ${key}`);
   }
 
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const coerced = coerceValue(key, value);
   ensureContainers(config, key);
   setConfigAtPath(config, key, coerced);
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   printUpdate(key, coerced);
 }
 
 /** Create intermediate objects for keys that can be declared on demand. */
-function ensureContainers(config: AtmaGlobalConfig, key: string): void {
+function ensureContainers(config: TapplackGlobalConfig, key: string): void {
   const parts = key.split('.');
   if (parts[0] === 'skills' && parts.length === 3 && parts[1] && isSkillId(parts[1])) {
     config.skills[parts[1]] ??= {};
@@ -434,7 +439,7 @@ function ensureContainers(config: AtmaGlobalConfig, key: string): void {
 async function providerKeyCommand(args: string[]): Promise<void> {
   const providerId = args[0];
   if (!providerId) {
-    throw new Error(`Usage: atma config key <provider> [key]\nProviders: ${PROVIDER_IDS.join(', ')}`);
+    throw new Error(`Usage: tapplack config key <provider> [key]\nProviders: ${PROVIDER_IDS.join(', ')}`);
   }
   if (!isProviderId(providerId)) {
     throw new Error(`Unknown provider "${providerId}". Providers: ${PROVIDER_IDS.join(', ')}`);
@@ -446,19 +451,19 @@ async function providerKeyCommand(args: string[]): Promise<void> {
     : await promptSecret(`${paint(`${providerId} API key`, 'bold', 'cyan')} ${paint('(input hidden)', 'dim')}: `);
 
   if (key.trim().length === 0) throw new Error('API key was empty; nothing changed');
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   config.providers[providerId] = { ...config.providers[providerId], apiKey: key.trim() };
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   printUpdate(`providers.${providerId}.apiKey`, key.trim());
 }
 
 async function modelCommand(args: string[]): Promise<void> {
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const target = args[0];
   const agentIds = listAgentIds(config);
   if (!target) {
     throw new Error(
-      `Usage: atma config model <provider|agent> [model]\nAgents: ${agentIds.join(', ')}`,
+      `Usage: tapplack config model <provider|agent> [model]\nAgents: ${agentIds.join(', ')}`,
     );
   }
 
@@ -481,17 +486,17 @@ async function modelCommand(args: string[]): Promise<void> {
   }
 
   setConfigAtPath(config, key, inline);
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   printUpdate(key, inline);
 }
 
 async function roleProviderCommand(args: string[]): Promise<void> {
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   const roleId = args[0];
   const agentIds = listAgentIds(config);
   if (!roleId) {
     throw new Error(
-      `Usage: atma config provider <agent> [provider]\nAgents: ${agentIds.join(', ')}`,
+      `Usage: tapplack config provider <agent> [provider]\nAgents: ${agentIds.join(', ')}`,
     );
   }
   if (!agentIds.includes(roleId)) {
@@ -512,19 +517,19 @@ async function roleProviderCommand(args: string[]): Promise<void> {
   const agent = config.agents[roleId];
   if (!agent) throw new Error(`Unknown agent "${roleId}". Agents: ${agentIds.join(', ')}`);
   agent.provider = inline;
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   printUpdate(`agents.${roleId}.provider`, inline);
 }
 
 async function workspaceCommand(args: string[]): Promise<void> {
   const inline = args.join(' ').trim();
-  const { config, path } = loadAtmaConfig();
+  const { config, path } = loadTapplackConfig();
   if (inline.length === 0) {
     stdout.write(`${paint('runtime.workspaceDir', 'bold', 'cyan')} = ${config.runtime.workspaceDir}\n`);
     return;
   }
   config.runtime.workspaceDir = inline;
-  saveAtmaConfig(config, path);
+  saveTapplackConfig(config, path);
   printUpdate('runtime.workspaceDir', inline);
 }
 
@@ -541,7 +546,7 @@ function editConfig(path: string): void {
   }
 
   try {
-    const loaded = loadAtmaConfig({ fresh: true });
+    const loaded = loadTapplackConfig({ fresh: true });
     stdout.write(
       `${paint('OK', 'bold', 'brightGreen')} config reloaded from ${paint(loaded.path, 'bold')}\n`,
     );
@@ -549,7 +554,7 @@ function editConfig(path: string): void {
     if (error instanceof ConfigError) {
       stdout.write(
         `${paint('ERR', 'bold', 'brightRed')} the edited file is not valid: ${error.message}\n` +
-          `${paint('     fix the JSON, then run `atma config edit` again', 'dim')}\n`,
+          `${paint('     fix the JSON, then run `tapplack config edit` again', 'dim')}\n`,
       );
       return;
     }
@@ -570,7 +575,7 @@ export async function configMenu(
 
   try {
     for (;;) {
-      const { config, path } = loadAtmaConfig();
+      const { config, path } = loadTapplackConfig();
       stdout.write(
         `\n${box(
           'CONFIG MENU',
@@ -612,7 +617,7 @@ export async function configMenu(
         }
         if (!secret) continue;
         config.providers[provider] = { ...config.providers[provider], apiKey: secret };
-        saveAtmaConfig(config, path);
+        saveTapplackConfig(config, path);
         printUpdate(`providers.${provider}.apiKey`, secret);
       } else if (choice === '3') {
         const target = (await rl.question('Provider id or agent id: ')).trim().toLowerCase();
@@ -628,7 +633,7 @@ export async function configMenu(
         }
         const model = (await rl.question('Model id (blank to clear): ')).trim();
         setConfigAtPath(config, key, model);
-        saveAtmaConfig(config, path);
+        saveTapplackConfig(config, path);
         printUpdate(key, model);
       } else if (choice === '4') {
         const agentIds = listAgentIds(config);
@@ -642,13 +647,13 @@ export async function configMenu(
         const agent = config.agents[role];
         if (!agent) continue;
         agent.provider = provider;
-        saveAtmaConfig(config, path);
+        saveTapplackConfig(config, path);
         printUpdate(`agents.${role}.provider`, provider);
       } else if (choice === '5') {
         const workspace = (await rl.question('Workspace path: ')).trim();
         if (!workspace) continue;
         config.runtime.workspaceDir = workspace;
-        saveAtmaConfig(config, path);
+        saveTapplackConfig(config, path);
         printUpdate('runtime.workspaceDir', workspace);
       } else if (choice === '6') {
         if (ownsRl) {
@@ -678,7 +683,7 @@ export async function configMenu(
 }
 
 async function configureAgent(rl: ReturnType<typeof createInterface>): Promise<void> {
-  const initial = loadAtmaConfig().config;
+  const initial = loadTapplackConfig().config;
   const agentIds = listAgentIds(initial);
   const id = (await rl.question(`Agent id (${agentIds.join(', ')}): `)).trim().toLowerCase();
   if (!agentIds.includes(id)) {
@@ -687,7 +692,7 @@ async function configureAgent(rl: ReturnType<typeof createInterface>): Promise<v
   }
 
   for (;;) {
-    const { config, path } = loadAtmaConfig();
+    const { config, path } = loadTapplackConfig();
     const agent = config.agents[id];
     if (!agent) return;
     const skillIds = availableSkillIds(config);
@@ -718,7 +723,7 @@ async function configureAgent(rl: ReturnType<typeof createInterface>): Promise<v
     if (!field || ['b', 'back', 'q', 'exit'].includes(field)) return;
 
     const save = (): void => {
-      saveAtmaConfig(config, path);
+      saveTapplackConfig(config, path);
     };
 
     if (field === '1') {
@@ -872,7 +877,7 @@ async function manageSkills(rl: ReturnType<typeof createInterface>): Promise<voi
   }
 }
 
-function availableSkillIds(config: AtmaGlobalConfig): string[] {
+function availableSkillIds(config: TapplackGlobalConfig): string[] {
   const ids = new Set(Object.keys(config.skills));
   for (const id of Object.keys(loadCompanyConfig().skills)) ids.add(id);
   return [...ids].sort();
@@ -937,7 +942,7 @@ function coerceValue(key: string, raw: string): unknown {
   }
 
   if (key === 'singleAgent') {
-    const { config } = loadAtmaConfig();
+    const { config } = loadTapplackConfig();
     if (!Object.prototype.hasOwnProperty.call(config.agents, value)) {
       throw new Error(`Unknown agent "${value}". Agents: ${Object.keys(config.agents).join(', ')}`);
     }
@@ -946,7 +951,7 @@ function coerceValue(key: string, raw: string): unknown {
 
   if (key === 'finalAgent') {
     if (value.length === 0) return null;
-    const { config } = loadAtmaConfig();
+    const { config } = loadTapplackConfig();
     if (!Object.prototype.hasOwnProperty.call(config.agents, value)) {
       throw new Error(`Unknown agent "${value}". Agents: ${Object.keys(config.agents).join(', ')}`);
     }
@@ -954,7 +959,7 @@ function coerceValue(key: string, raw: string): unknown {
   }
 
   if (key === 'workflowOrder') {
-    const { config } = loadAtmaConfig();
+    const { config } = loadTapplackConfig();
     const ids = value
       .split(',')
       .map((part) => part.trim())
@@ -973,7 +978,7 @@ function coerceValue(key: string, raw: string): unknown {
     const [, id, field] = providerMatch;
     if (!isProviderId(id)) throw new Error(`Unknown provider "${id}"`);
     if (field === 'apiKey') {
-      if (value.length === 0) throw new Error('API key cannot be empty; use `atma config key` to set it');
+      if (value.length === 0) throw new Error('API key cannot be empty; use `tapplack config key` to set it');
       return value;
     }
     return value;
@@ -1091,7 +1096,7 @@ function coerceValue(key: string, raw: string): unknown {
   }
 
   throw new Error(
-    `Unknown config key "${key}". Read values with \`atma config get\`, or edit the JSON directly.`,
+    `Unknown config key "${key}". Read values with \`tapplack config get\`, or edit the JSON directly.`,
   );
 }
 
@@ -1129,7 +1134,7 @@ function providerEnvOverride(id: string): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
-function isProviderReady(id: string, config: AtmaGlobalConfig): boolean {
+function isProviderReady(id: string, config: TapplackGlobalConfig): boolean {
   if (id === 'ollama') return true;
   if (providerEnvOverride(id)) return true;
   const key = config.providers[id]?.apiKey?.trim();

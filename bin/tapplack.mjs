@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `atma` launcher.
+ * `tapplack` launcher.
  *
  * Prefers the compiled CLI. In a linked development checkout it falls back to
  * running the TypeScript entrypoint through the locally installed tsx loader.
@@ -32,14 +32,14 @@ if (existsSync(distEntry)) {
   );
 } else {
   process.stderr.write(
-    `atma: cannot find a runnable entrypoint in ${root}\n` +
+    `tapplack: cannot find a runnable entrypoint in ${root}\n` +
       'Run `pnpm install && pnpm build` (or `pnpm setup`) first.\n',
   );
   process.exit(1);
 }
 
 if (result.error) {
-  process.stderr.write(`atma: failed to start: ${result.error.message}\n`);
+  process.stderr.write(`tapplack: failed to start: ${result.error.message}\n`);
   process.exit(1);
 }
 
