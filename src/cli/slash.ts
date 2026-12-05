@@ -28,7 +28,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   {
     command: '/view',
     description: 'switch the TUI page',
-    subcommands: ['main', 'execution', 'approval', 'logs', 'menu'],
+    subcommands: ['main', 'execution', 'approval', 'logs', 'config', 'menu'],
   },
   {
     command: '/logs',
@@ -49,6 +49,119 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
 ];
 
 export const SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((entry) => entry.command);
+
+/** Short per-subcommand hints shown in the suggestion list. */
+const SUBCOMMAND_DESCRIPTIONS: Record<string, Record<string, string>> = {
+  '/config': {
+    show: 'print a masked config summary',
+    get: 'read one dotted key',
+    set: 'update one dotted key',
+    menu: 'interactive config menu',
+    skill: 'manage third-party skills',
+    key: 'set a provider API key',
+    edit: 'open the config file in your editor',
+    init: 'create / reset the JSON template',
+    path: 'print the active config path',
+  },
+  '/skills': {
+    list: 'list skills and agent bindings',
+    show: 'show one skill',
+    attach: 'pin a skill to an agent',
+    detach: 'unpin a skill from an agent',
+    mode: 'off | manual | auto',
+    add: 'register a custom skill',
+    remove: 'remove a custom skill',
+    help: 'skills usage',
+  },
+  '/apply': {
+    status: 'inspect the pending action',
+    cancel: 'discard the pending action',
+    help: 'apply usage',
+  },
+  '/view': {
+    main: 'chat + output',
+    execution: 'tool / command runner',
+    approval: 'pending human gate',
+    logs: 'scrollable log + temp errors',
+    config: 'edit config',
+    menu: 'shortcuts',
+  },
+  '/logs': {
+    top: 'jump to the oldest line',
+    bottom: 'jump to the newest line',
+    up: 'scroll to older lines',
+    down: 'scroll to newer lines',
+  },
+  '/history': {
+    clear: 'clear the task history',
+  },
+};
+
+/** One row of the slash-command suggestion list. */
+export interface SlashSuggestion {
+  /** Full input line this row stands for (what the ghost text is cut from). */
+  value: string;
+  /** Text shown in the list (command, or just the subcommand). */
+  label: string;
+  description: string;
+  /** What the input becomes on accept; ends in a space when more can follow. */
+  completion: string;
+}
+
+export interface SlashMenu {
+  items: SlashSuggestion[];
+  /** The token currently being completed (empty right after a space). */
+  partial: string;
+}
+
+/**
+ * Suggestions for the live input bar. Only active when the line starts with `/`
+ * (single line); returns null when there is nothing useful to offer, e.g. the
+ * command is complete and takes free-form arguments.
+ */
+export function slashMenu(line: string): SlashMenu | null {
+  if (!line.startsWith('/') || line.includes('\n')) return null;
+
+  if (!/\s/u.test(line)) {
+    const lower = line.toLowerCase();
+    const matches = SLASH_COMMANDS.filter((entry) => entry.command.startsWith(lower));
+    if (matches.length === 0) return null;
+    const only = matches[0];
+    if (matches.length === 1 && only && only.command === lower && !only.subcommands) return null;
+    return {
+      partial: line,
+      items: matches.map((entry) => ({
+        value: entry.command,
+        label: entry.command,
+        description: entry.description,
+        completion: entry.subcommands ? `${entry.command} ` : entry.command,
+      })),
+    };
+  }
+
+  // "/cmd <partial>" — only the first argument is completed.
+  const match = /^(\S+)(\s+)(\S*)$/u.exec(line);
+  if (!match) return null;
+  const entry = SLASH_COMMANDS.find((command) => command.command === (match[1] ?? '').toLowerCase());
+  if (!entry?.subcommands) return null;
+
+  const partial = match[3] ?? '';
+  const prefix = line.slice(0, line.length - partial.length);
+  const lowerPartial = partial.toLowerCase();
+  const subs = entry.subcommands.filter((sub) => sub.startsWith(lowerPartial));
+  if (subs.length === 0) return null;
+  if (subs.length === 1 && subs[0] === lowerPartial) return null;
+
+  return {
+    partial,
+    items: subs.map((sub) => ({
+      value: `${prefix}${sub}`,
+      label: sub,
+      description: SUBCOMMAND_DESCRIPTIONS[entry.command]?.[sub] ?? '',
+      completion: `${prefix}${sub}`,
+    })),
+  };
+}
 
 /**
  * Tokenize a slash-command tail while preserving quoted values.

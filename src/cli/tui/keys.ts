@@ -21,7 +21,7 @@ export interface KeyContext {
   menuIndex: number;
 }
 
-export const KEY_HINTS = 'Tab/1-5 switch · ↑↓ scroll · Enter select · q close';
+export const KEY_HINTS = 'Tab/1-6 switch · ↑↓ scroll · Enter select · q close';
 
 export function resolveKey(input: string, context: KeyContext): TuiAction {
   if (input === '\t') return { type: 'cycle', delta: 1 };
@@ -45,7 +45,7 @@ export function resolveKey(input: string, context: KeyContext): TuiAction {
     return context.view === 'menu' ? { type: 'menu-select' } : { type: 'none' };
   }
 
-  if (/^[1-5]$/u.test(input)) {
+  if (/^[1-6]$/u.test(input)) {
     const view = VIEW_ORDER[Number(input) - 1];
     return view ? { type: 'set-view', view } : { type: 'none' };
   }

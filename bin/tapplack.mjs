@@ -2,7 +2,7 @@
 /**
  * `tapplack` launcher.
  *
- * Prefers the compiled CLI. In a linked development checkout it falls back to
+ * Prefers the bundled CLI (dist/index.js). In a linked development checkout it falls back to
  * running the TypeScript entrypoint through the locally installed tsx loader.
  */
 
@@ -12,14 +12,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const distEntry = join(root, 'dist', 'index.js');
+// tsdown emits a single bundle: dist/index.js (or index.mjs on some versions).
+const distEntry = ['index.js', 'index.mjs'].map((name) => join(root, 'dist', name)).find((file) => existsSync(file));
 const srcEntry = join(root, 'src', 'index.ts');
 const tsxLoader = join(root, 'node_modules', 'tsx', 'dist', 'loader.mjs');
 const passthrough = process.argv.slice(2);
 
 let result;
 
-if (existsSync(distEntry)) {
+if (distEntry) {
   result = spawnSync(process.execPath, [distEntry, ...passthrough], {
     stdio: 'inherit',
     env: process.env,

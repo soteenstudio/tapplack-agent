@@ -17,6 +17,7 @@
  */
 
 import { paint, stripAnsi, truncateVisible, visibleLength } from '../../ui/theme.js';
+import { slashMenu, type SlashMenu } from '../slash.js';
 import {
   VIEW_ORDER,
   VIEW_TITLES,
@@ -99,22 +100,43 @@ export function renderFrame(state: TuiState, options: ViewportOptions): Frame {
   const width = Math.max(20, Math.floor(options.width) || 80);
   const height = Math.max(6, Math.floor(options.height) || 24);
   const now = options.now ?? Date.now();
-  const contentHeight = Math.max(1, height - CHROME_ROWS);
+  // The input bar grows with the draft (Shift+Enter newlines); everything else
+  // shrinks to keep the frame exactly `height` rows.
+  const inputRows = inputRowCount(state, height);
+  // Slash-command list: sits directly above the input bar and, like a growing
+  // draft, takes its rows from the content area.
+  const menu = activeSlashMenu(state);
+  const menuIndex = menu ? clampSlashIndex(state, menu) : 0;
+  const popupRows = menu ? Math.max(0, Math.min(menu.items.length, MAX_POPUP_ROWS, height - 4 - inputRows)) : 0;
+  const contentHeight = Math.max(1, height - (CHROME_ROWS - 1) - inputRows - popupRows);
 
   const header = fitLine(renderHeader(state, width, height, now), width);
   const status = fitLine(renderStatusBar(state, width, now), width);
   const content = fitBody(buildBody(state, width, contentHeight, now), contentHeight, width);
-  const input = renderInput(state, width);
-  const hints = fitLine(renderHints(state), width);
+  const selected = menu?.items[menuIndex];
+  const typed = state.input.value;
+  // Grey "clue" completing the highlighted command, only when typing at the end.
+  const ghost =
+    menu && selected && state.input.cursor >= typed.length && selected.value.toLowerCase().startsWith(typed.toLowerCase())
+      ? selected.value.slice(typed.length)
+      : '';
+  const input = renderInput(state, width, inputRows, ghost);
+  const popup = menu ? renderSlashPopup(menu, menuIndex, width, popupRows) : [];
+  const hints = fitLine(renderHints(state, menu !== null), width);
 
-  const lines = [header, ...content, status, input.line, hints];
-  // `input` is the second-to-last row (hints are last).
-  const inputRow = height - 2;
-  const cursor: CursorPosition | undefined = state.prompting
-    ? { row: inputRow, col: Math.min(width - 1, Math.max(0, input.cursorCol)) }
+  const lines = [header, ...content, status, ...popup, ...input.lines, hints];
+  // The input block sits directly above the hints row.
+  const inputTop = lines.length - 1 - inputRows;
+  const cursor: CursorPosition | undefined = inputIsLive(state)
+    ? { row: inputTop + input.cursorRow, col: Math.min(width - 1, Math.max(0, input.cursorCol)) }
     : undefined;
 
   return { lines, ...(cursor ? { cursor } : {}) };
+}
+
+/** The input bar takes keys (and shows a caret) only when it really is live. */
+function inputIsLive(state: TuiState): boolean {
+  return state.prompting && (state.view !== 'config' || state.configEditing);
 }
 
 /** Render exactly `height` lines of `width` columns (cursor omitted). */
@@ -437,35 +459,113 @@ function renderStatusBar(state: TuiState, width: number, now: number): string {
   return truncateVisible(bits.join(paint('  ·  ', 'dim')), width);
 }
 
-function renderInput(state: TuiState, width: number): { line: string; cursorCol: number } {
+/** Most rows the slash-command list may occupy. */
+const MAX_POPUP_ROWS = 8;
+
+/**
+ * The slash-command list is open while the live input starts with `/`.
+ * `ignoreDismissed` lets Tab still complete after Esc closed the list.
+ */
+export function activeSlashMenu(state: TuiState, ignoreDismissed = false): SlashMenu | null {
+  if (!inputIsLive(state) || state.configEditing) return null;
+  if (state.input.popupOff && !ignoreDismissed) return null;
+  return slashMenu(state.input.value);
+}
+
+export function clampSlashIndex(state: TuiState, menu: SlashMenu): number {
+  return Math.max(0, Math.min(state.input.suggestIndex ?? 0, menu.items.length - 1));
+}
+
+function renderSlashPopup(menu: SlashMenu, index: number, width: number, rows: number): string[] {
+  if (rows <= 0) return [];
+  const total = menu.items.length;
+  const first = Math.min(Math.max(0, index - rows + 1), Math.max(0, total - rows));
+  const labelWidth = Math.min(26, Math.max(...menu.items.map((item) => item.label.length))) + 2;
+
+  const lines: string[] = [];
+  for (let i = first; i < first + rows && i < total; i += 1) {
+    const item = menu.items[i];
+    if (!item) continue;
+    const label = truncateVisible(item.label, labelWidth - 1).padEnd(labelWidth);
+    const row =
+      i === index
+        ? paint(`  ▸ ${label}${item.description}`, 'bold', 'brightCyan')
+        : `    ${paint(label, 'cyan')}${paint(item.description, 'dim')}`;
+    lines.push(truncateVisible(row, width));
+  }
+  return lines;
+}
+
+/** Most rows the input bar may occupy while a draft spans several lines. */
+const MAX_INPUT_ROWS = 6;
+
+function inputRowCount(state: TuiState, height: number): number {
+  if (!inputIsLive(state)) return 1;
+  const logical = state.input.value.split('\n').length;
+  // Leave at least header + 1 content row + status + hints.
+  return Math.max(1, Math.min(logical, MAX_INPUT_ROWS, height - 5));
+}
+
+function renderInput(
+  state: TuiState,
+  width: number,
+  rows: number,
+  ghost = '',
+): { lines: string[]; cursorRow: number; cursorCol: number } {
   const promptText = state.input.label || 'you › ';
   const prompt = paint(promptText, 'bold', 'magenta');
   const promptWidth = visibleLength(prompt);
-  const available = Math.max(4, width - promptWidth - 1);
 
-  const value = state.input.value;
-  const cursor = Math.max(0, Math.min(state.input.cursor, value.length));
-  let start = 0;
-  if (cursor > available - 1) start = cursor - (available - 1);
-  const visible = value.slice(start, start + available);
-  const prefix = start > 0 ? paint('…', 'dim') : '';
-
-  // In CONFIG view the input bar always shows idle status; no live typing.
-  if (!state.prompting || state.view === 'config') {
+  // CONFIG view is idle (no caret, no typing) unless a field is being edited.
+  if (!inputIsLive(state)) {
     const status = state.execution.active
       ? paint('running — Ctrl+C to abort', 'dim')
       : paint('(idle)', 'dim');
-    return { line: truncateVisible(`${prompt}${status}`, width), cursorCol: promptWidth };
+    return { lines: [truncateVisible(`${prompt}${status}`, width)], cursorRow: 0, cursorCol: promptWidth };
   }
 
-  const line = `${prompt}${prefix}${visible}`;
-  const cursorCol = promptWidth + visibleLength(prefix) + (cursor - start);
-  return { line: truncateVisible(line, width), cursorCol };
+  const available = Math.max(4, width - promptWidth - 1);
+  const value = state.input.value;
+  const cursor = Math.max(0, Math.min(state.input.cursor, value.length));
+  const logical = value.split('\n');
+
+  // Locate the cursor as (line, column) inside the logical lines.
+  let remaining = cursor;
+  let cursorLine = 0;
+  for (; cursorLine < logical.length - 1; cursorLine += 1) {
+    const length = logical[cursorLine]?.length ?? 0;
+    if (remaining <= length) break;
+    remaining -= length + 1;
+  }
+  const cursorColumn = remaining;
+
+  // Horizontal scroll follows the cursor; vertical window always contains it.
+  const start = cursorColumn > available - 1 ? cursorColumn - (available - 1) : 0;
+  const prefix = start > 0 ? paint('…', 'dim') : '';
+  const first = Math.min(Math.max(0, cursorLine - rows + 1), Math.max(0, logical.length - rows));
+
+  const lines: string[] = [];
+  for (let i = 0; i < rows; i += 1) {
+    const text = logical[first + i] ?? '';
+    const visible = text.slice(start, start + available);
+    const lead = i === 0 && first === 0 ? prompt : ' '.repeat(promptWidth);
+    const clue = ghost && first + i === cursorLine ? paint(ghost, 'gray') : '';
+    lines.push(truncateVisible(`${lead}${prefix}${visible}${clue}`, width));
+  }
+
+  return {
+    lines,
+    cursorRow: cursorLine - first,
+    cursorCol: promptWidth + visibleLength(prefix) + (cursorColumn - start),
+  };
 }
 
-function renderHints(state: TuiState): string {
+function renderHints(state: TuiState, slashOpen = false): string {
   if (state.view === 'menu') {
-    return paint('↑↓ move · Enter open · 1-5 jump · Esc close', 'dim');
+    return paint('↑↓ move · Enter open · 1-6 jump · Esc close', 'dim');
+  }
+  if (slashOpen) {
+    return paint('Tab complete · ↑↓ select · Enter accept/run · Esc close list', 'dim');
   }
   if (state.input.suggestions.length > 0) {
     return paint(state.input.suggestions.join('   '), 'cyan');
@@ -473,7 +573,7 @@ function renderHints(state: TuiState): string {
   if (state.execution.active) {
     return paint('Ctrl+C abort · PgUp/PgDn scroll · /logs for full output', 'dim');
   }
-  return paint('Enter send · Tab complete · PgUp/PgDn scroll · Ctrl+G menu · /help', 'dim');
+  return paint('Enter send · Shift+Enter newline · Tab complete · PgUp/PgDn scroll · Ctrl+G menu · /help', 'dim');
 }
 
 /* -------------------------------------------------------------------------- */

@@ -18,7 +18,7 @@ export type ViewId = 'main' | 'execution' | 'approval' | 'logs' | 'menu' | 'conf
 export type ExecPhase = 'idle' | 'running' | 'done' | 'failed' | 'timeout';
 
 /** Canonical page order for Tab / number-key navigation. */
-export const VIEW_ORDER: readonly ViewId[] = ['main', 'execution', 'approval', 'logs', 'menu', 'config'];
+export const VIEW_ORDER: readonly ViewId[] = ['main', 'execution', 'approval', 'logs', 'config', 'menu'];
 
 export const VIEW_TITLES: Record<ViewId, string> = {
   main: 'MAIN',
@@ -83,6 +83,10 @@ export interface InputState {
   /** Cursor offset in UTF-16 code units, clamped to `value.length`. */
   cursor: number;
   suggestions: string[];
+  /** Highlighted row of the slash-command list (reset whenever the text changes). */
+  suggestIndex?: number;
+  /** True after Esc closed the slash-command list; cleared on the next edit. */
+  popupOff?: boolean;
 }
 
 export interface TuiState {
@@ -332,11 +336,7 @@ export class ViewStore {
   }
 
   configItemCount(): number {
-    return this.stateValue.configSection === 'providers'
-      ? 3
-      : this.stateValue.configSection === 'agents'
-        ? 3
-        : 4;
+    return Math.max(1, this.stateValue.configLines.length);
   }
 
   setConfigEditing(editing: boolean, key?: string): void {

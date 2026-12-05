@@ -35,7 +35,9 @@ export class ViewportScreen {
     if (!this.enabled || this.started) return;
     this.started = true;
     // 1049 = save screen + alt buffer, 25l = hide cursor, 2J/H = clear + home.
-    this.out('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
+    // Also ask for modified keys (modifyOtherKeys level 1 + kitty "disambiguate")
+    // so Shift+Enter arrives as its own sequence instead of a plain Enter.
+    this.out('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[>4;1m\x1b[>1u');
   }
 
   /** Paint a full frame in place. Accepts a bare line array for convenience. */
@@ -72,7 +74,7 @@ export class ViewportScreen {
   end(): void {
     if (!this.enabled || !this.started) return;
     this.started = false;
-    this.out('\x1b[0J\x1b[?25h\x1b[?1049l');
+    this.out('\x1b[<u\x1b[>4;0m\x1b[0J\x1b[?25h\x1b[?1049l');
   }
 
   /** Compatibility shim: nothing to reset now that frames are absolute. */

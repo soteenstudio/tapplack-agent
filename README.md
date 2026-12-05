@@ -34,6 +34,10 @@ tapplack start "ship a small CLI that validates JSON files"
 tapplack config
 ```
 
+`pnpm build` type-checks with `tsc --noEmit`, then bundles everything under `src/` with
+[tsdown](https://tsdown.dev) (Rolldown) into a single `dist/index.js` — no source maps,
+no extra chunks. Use `pnpm build:fast` to skip the type-check.
+
 For day-to-day development, `pnpm start` and `pnpm run tapplack` run the TypeScript
 entrypoint directly. `node bin/tapplack.mjs ...` also works from the checkout.
 

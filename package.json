@@ -17,7 +17,8 @@
     "tapplack": "tsx src/index.ts",
     "setup": "pnpm install && pnpm run link",
     "link": "pnpm run build && pnpm link --global",
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm run typecheck && tsdown",
+    "build:fast": "tsdown",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx scripts/selftest.ts",
     "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "tsdown": "^0.23.8",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

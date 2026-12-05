@@ -19,11 +19,11 @@ import {
   type TuiLogLevel,
   type ViewId,
 } from './state.js';
-import { CHROME_ROWS, renderFrame, type Frame } from './layout.js';
+import { CHROME_ROWS, activeSlashMenu, clampSlashIndex, renderFrame, type Frame } from './layout.js';
 import { ViewportScreen } from './screen.js';
 import { Throttler } from './throttle.js';
-import { InputLine, commonPrefix, decodeKeys, type KeyToken } from './input.js';
-import { completeSlash } from '../slash.js';
+import { InputLine, decodeKeys, type KeyToken } from './input.js';
+import type { SlashSuggestion } from '../slash.js';
 import {
   loadTapplackConfig,
   saveTapplackConfig,
@@ -294,10 +294,37 @@ export class TuiSession {
   }
 
   cycleView(delta = 1): ViewId {
+    // Leaving a tab must not carry typing residue or a half-finished config
+    // edit into the next one.
+    this.store.setConfigEditing(false);
+    this.clearInput();
     const view = this.store.cycleView(delta);
+    if (view === 'config') this.loadConfig();
     if (this.enabledFlag) this.renderNow();
     else this.viewOnce();
     return view;
+  }
+
+  /** Empty the input buffer and its mirror in the store (prompting is untouched). */
+  private clearInput(): void {
+    this.inputLine.reset();
+    this.suggestions = [];
+    this.store.setInput({
+      label: this.inputLabel,
+      value: '',
+      cursor: 0,
+      suggestions: [],
+      suggestIndex: 0,
+      popupOff: false,
+    });
+  }
+
+  /** Abort a config field edit; the REPL prompt stays alive if one is pending. */
+  private cancelConfigEdit(): void {
+    this.store.setConfigEditing(false);
+    this.store.setPrompting(this.pendingRead !== null);
+    this.clearInput();
+    this.renderNow();
   }
 
   scrollLogs(delta: number): void {
@@ -416,6 +443,10 @@ export class TuiSession {
     }
 
     if (key.type === 'ctrl-c') {
+      if (this.store.state.configEditing) {
+        this.cancelConfigEdit();
+        return;
+      }
       if (this.store.state.execution.active) this.abortHandler?.();
       else if (this.store.state.prompting) {
         this.inputLine.reset();
@@ -436,8 +467,14 @@ export class TuiSession {
       return;
     }
 
-    // CONFIG view navigation (works even when not prompting)
-    if (this.store.state.view === 'config' && !this.store.state.prompting) {
+    // CONFIG view navigation. Gate on "not editing a field", NOT on "not
+    // prompting": the REPL keeps a readLine pending while this tab is open, so
+    // `prompting` is true here and would otherwise swallow every arrow key.
+    if (this.store.state.view === 'config' && !this.store.state.configEditing) {
+      if (key.type === 'tab' || key.type === 'shift-tab') {
+        this.cycleView(key.type === 'tab' ? 1 : -1);
+        return;
+      }
       if (key.type === 'up') {
         this.store.moveConfigIndex(-1);
         this.renderNow();
@@ -468,6 +505,7 @@ export class TuiSession {
       }
       if (key.type === 'esc' || (key.type === 'text' && key.text === 'q')) {
         this.store.setView('main');
+        this.clearInput();
         this.renderNow();
         return;
       }
@@ -518,32 +556,66 @@ export class TuiSession {
       case 'end':
         this.inputLine.end();
         break;
+      case 'newline':
+        // Config fields are single-line values.
+        if (this.store.state.configEditing) return;
+        this.inputLine.insertNewline();
+        this.suggestions = [];
+        break;
       case 'up':
-        this.inputLine.historyUp();
+      case 'down': {
+        if (this.store.state.configEditing) return;
+        const delta = key.type === 'up' ? -1 : 1;
+        // While the slash-command list is open the arrows move its highlight.
+        const menu = activeSlashMenu(this.store.state);
+        if (menu) {
+          const count = menu.items.length;
+          const next = (clampSlashIndex(this.store.state, menu) + delta + count) % count;
+          this.store.setInput({ suggestIndex: next });
+          this.renderNow();
+          return;
+        }
+        // Inside a multi-line draft the arrows move between lines; history only
+        // from the first / last line.
+        if (delta < 0) {
+          if (!this.inputLine.moveUp()) this.inputLine.historyUp();
+        } else if (!this.inputLine.moveDown()) {
+          this.inputLine.historyDown();
+        }
         break;
-      case 'down':
-        this.inputLine.historyDown();
-        break;
+      }
       case 'tab':
         this.complete();
         break;
       case 'shift-tab':
-        this.store.cycleView(-1);
-        break;
+        this.cycleView(-1);
+        return;
       case 'esc':
         if (this.store.state.configEditing) {
-          this.store.setConfigEditing(false);
-          this.store.setPrompting(false);
-          this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
-          this.inputLine.reset();
+          this.cancelConfigEdit();
+          return;
+        }
+        if (activeSlashMenu(this.store.state)) {
+          this.store.setInput({ popupOff: true });
           this.renderNow();
           return;
         }
         this.suggestions = [];
         break;
-      case 'enter':
+      case 'enter': {
+        // Half-typed command ("/he"): Enter accepts the highlighted row instead
+        // of sending a broken command. A complete command still runs.
+        const menu = activeSlashMenu(this.store.state);
+        if (menu && menu.partial.length > 0) {
+          const picked = menu.items[clampSlashIndex(this.store.state, menu)];
+          if (picked && picked.value.toLowerCase() !== this.inputLine.value.trim().toLowerCase()) {
+            this.acceptSlash(picked);
+            return;
+          }
+        }
         this.submit();
         return;
+      }
       default:
         return;
     }
@@ -560,23 +632,22 @@ export class TuiSession {
     this.renderNow();
   }
 
+  /** Tab: accept the highlighted slash-command row (even after Esc closed the list). */
   private complete(): void {
-    const [matches] = completeSlash(this.inputLine.value);
-    const unique = [...new Set(matches)];
-    if (unique.length === 0) {
-      this.suggestions = [];
-      this.syncInput();
-      this.renderNow();
+    const menu = activeSlashMenu(this.store.state, true);
+    const picked = menu?.items[menu ? clampSlashIndex(this.store.state, menu) : 0];
+    if (picked) {
+      this.acceptSlash(picked);
       return;
     }
-    if (unique.length === 1) {
-      this.inputLine.complete(unique[0] ?? this.inputLine.value);
-      this.suggestions = [];
-    } else {
-      const prefix = commonPrefix(unique);
-      if (prefix.length > this.inputLine.value.length) this.inputLine.complete(prefix);
-      this.suggestions = unique.slice(0, 6);
-    }
+    this.suggestions = [];
+    this.syncInput();
+    this.renderNow();
+  }
+
+  private acceptSlash(item: SlashSuggestion): void {
+    this.inputLine.complete(item.completion);
+    this.suggestions = [];
     this.syncInput();
     this.renderNow();
   }
@@ -586,10 +657,7 @@ export class TuiSession {
     if (this.store.state.configEditing && this.store.state.configEditKey) {
       const submitted = this.inputLine.value;
       this.saveConfigField(this.store.state.configEditKey, submitted);
-      this.store.setConfigEditing(false);
-      this.store.setPrompting(false);
-      this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
-      this.renderNow();
+      this.cancelConfigEdit();
       return;
     }
 
@@ -612,11 +680,15 @@ export class TuiSession {
   }
 
   private syncInput(): void {
+    const editKey = this.store.state.configEditing ? this.store.state.configEditKey : undefined;
+    const changed = this.store.state.input.value !== this.inputLine.value;
     this.store.setInput({
-      label: this.inputLabel,
+      label: editKey ? `${editKey} › ` : this.inputLabel,
       value: this.inputLine.value,
       cursor: this.inputLine.cursor,
       suggestions: this.suggestions,
+      // Any text change re-opens the slash list and highlights its first row.
+      ...(changed ? { suggestIndex: 0, popupOff: false } : {}),
     });
   }
 

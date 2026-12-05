@@ -9,6 +9,7 @@
 export type KeyToken =
   | { type: 'text'; text: string }
   | { type: 'enter' }
+  | { type: 'newline' }
   | { type: 'tab' }
   | { type: 'shift-tab' }
   | { type: 'backspace' }
@@ -28,6 +29,9 @@ export type KeyToken =
   | { type: 'unknown'; raw: string };
 
 const SEQUENCES: Array<[string, KeyToken]> = [
+  // Alt+Enter: works in virtually every terminal (ESC followed by CR/LF).
+  ['\x1b\r', { type: 'newline' }],
+  ['\x1b\n', { type: 'newline' }],
   ['\x1b[Z', { type: 'shift-tab' }],
   ['\x1b[A', { type: 'up' }],
   ['\x1b[B', { type: 'down' }],
@@ -48,6 +52,35 @@ const SEQUENCES: Array<[string, KeyToken]> = [
   ['\x1b[6~', { type: 'pagedown' }],
 ];
 
+/**
+ * Decode a key reported with modifiers by the kitty keyboard protocol
+ * (`CSI code ; mods u`) or xterm modifyOtherKeys (`CSI 27 ; mods ; code ~`).
+ * This is how Shift+Enter becomes distinguishable from plain Enter.
+ */
+function decodeModified(code: number, mods: number): KeyToken | null {
+  const m = Math.max(0, mods - 1) & 0x0f; // shift=1 alt=2 ctrl=4 super=8 (lock bits dropped)
+  const ctrl = (m & 4) !== 0;
+  if (code === 13) return m !== 0 ? { type: 'newline' } : { type: 'enter' };
+  if (code === 27 && m === 0) return { type: 'esc' };
+  if (code === 9) return m & 1 ? { type: 'shift-tab' } : { type: 'tab' };
+  if (code === 127 || code === 8) return { type: 'backspace' };
+  if (ctrl) {
+    switch (code) {
+      case 99: return { type: 'ctrl-c' };
+      case 100: return { type: 'ctrl-d' };
+      case 103: return { type: 'ctrl-g' };
+      case 97: return { type: 'home' };
+      case 101: return { type: 'end' };
+      case 106: return { type: 'newline' };
+      default: return null;
+    }
+  }
+  return null;
+}
+
+const CSI_U = /^\x1b\[(\d+)(?:;(\d+))?(?::\d+)*u/u;
+const CSI_MOK = /^\x1b\[27;(\d+);(\d+)~/u;
+
 /** Split one raw terminal chunk into logical key presses. */
 export function decodeKeys(chunk: string): KeyToken[] {
   const tokens: KeyToken[] = [];
@@ -60,6 +93,19 @@ export function decodeKeys(chunk: string): KeyToken[] {
 
     if (char === '\x1b') {
       const rest = input.slice(index);
+
+      const csiU = CSI_U.exec(rest);
+      const mok = csiU ? null : CSI_MOK.exec(rest);
+      if (csiU || mok) {
+        const hit = (csiU ?? mok)!;
+        const token = csiU
+          ? decodeModified(Number(csiU[1]), Number(csiU[2] ?? 1))
+          : decodeModified(Number(mok![2]), Number(mok![1]));
+        tokens.push(token ?? { type: 'unknown', raw: hit[0] });
+        index += hit[0].length;
+        continue;
+      }
+
       let matched = false;
       for (const [sequence, token] of SEQUENCES) {
         if (rest.startsWith(sequence)) {
@@ -87,7 +133,12 @@ export function decodeKeys(chunk: string): KeyToken[] {
       continue;
     }
 
-    if (char === '\r' || char === '\n') {
+    if (char === '\n') {
+      tokens.push({ type: 'newline' });
+      index += 1;
+      continue;
+    }
+    if (char === '\r') {
       tokens.push({ type: 'enter' });
       index += 1;
       continue;
@@ -198,12 +249,47 @@ export class InputLine {
     this.cursor = Math.min(this.value.length, this.cursor + 1);
   }
 
+  /** Start of the line (not of the whole buffer) containing `at`. */
+  private lineStart(at = this.cursor): number {
+    return at <= 0 ? 0 : this.value.lastIndexOf('\n', at - 1) + 1;
+  }
+
+  /** End of the line containing `at`. */
+  private lineEnd(at = this.cursor): number {
+    const index = this.value.indexOf('\n', at);
+    return index === -1 ? this.value.length : index;
+  }
+
   home(): void {
-    this.cursor = 0;
+    this.cursor = this.lineStart();
   }
 
   end(): void {
-    this.cursor = this.value.length;
+    this.cursor = this.lineEnd();
+  }
+
+  insertNewline(): void {
+    this.insert('\n');
+  }
+
+  /** Move to the previous line; false when already on the first line. */
+  moveUp(): boolean {
+    const start = this.lineStart();
+    if (start === 0) return false;
+    const column = this.cursor - start;
+    const prevEnd = start - 1;
+    this.cursor = Math.min(this.lineStart(prevEnd) + column, prevEnd);
+    return true;
+  }
+
+  /** Move to the next line; false when already on the last line. */
+  moveDown(): boolean {
+    const end = this.lineEnd();
+    if (end >= this.value.length) return false;
+    const column = this.cursor - this.lineStart();
+    const nextStart = end + 1;
+    this.cursor = Math.min(nextStart + column, this.lineEnd(nextStart));
+    return true;
   }
 
   /** Replace the whole value with a completion, cursor at the end. */

@@ -29,7 +29,7 @@ import {
   loadSkillFromPath,
   parseSkillDocument,
 } from '../src/skills/index.js';
-import { completeSlash, nearestSlashCommand, tokenizeCommandLine } from '../src/cli/slash.js';
+import { completeSlash, nearestSlashCommand, slashMenu, tokenizeCommandLine } from '../src/cli/slash.js';
 import { renderCodeBlock, renderDiff, summarizeAction } from '../src/cli/code.js';
 import {
   ViewStore,
@@ -946,6 +946,34 @@ async function main(): Promise<void> {
     check('submit clears the input buffer', anyTui.inputLine.value === '', anyTui.inputLine.value);
 
     tui.dispose();
+  }
+
+  process.stdout.write('\nINPUT: slash list, ghost text, multi-line\n');
+  {
+    check('slashMenu ignores non-slash text', slashMenu('hello') === null);
+    check('slashMenu "/" lists every command', (slashMenu('/')?.items.length ?? 0) >= 10);
+    const he = slashMenu('/he');
+    check('slashMenu filters by prefix', he?.items.length === 1 && he.items[0]?.value === '/help', JSON.stringify(he));
+    check('slashMenu offers subcommands after a space', (slashMenu('/view lo')?.items[0]?.value ?? '') === '/view logs');
+    check('slashMenu closes on a complete leaf command', slashMenu('/exit') === null);
+    check('slashMenu stays quiet for free-form args', slashMenu('/force fix the bug') === null);
+    check('/view offers config before menu', (() => {
+      const names = slashMenu('/view ')?.items.map((item) => item.label) ?? [];
+      return names.indexOf('config') >= 0 && names.indexOf('config') < names.indexOf('menu');
+    })());
+
+    const store = new ViewStore({ now: () => 0 });
+    store.setPrompting(true);
+    store.setInput({ label: 'you \u203a ', value: '/he', cursor: 3, suggestions: [] });
+    const frame = renderFrame(store.state, { width: 70, height: 20, now: 0 });
+    const text = frame.lines.map(stripAnsi);
+    const inputRow = frame.cursor ? text[frame.cursor.row] ?? '' : '';
+    check('ghost text completes the command', inputRow.includes('/help'), inputRow);
+    check('suggestion list renders above the input', text.some((row) => row.includes('list commands')), text.join('|'));
+    check('frame keeps its height with the list open', frame.lines.length === 20, String(frame.lines.length));
+    store.setInput({ value: 'hello', cursor: 5 });
+    const plain = renderFrame(store.state, { width: 70, height: 20, now: 0 }).lines.map(stripAnsi);
+    check('no list for normal chat text', !plain.some((row) => row.includes('list commands')));
   }
 
   process.stdout.write('\nCONFIG: TUI config tab navigation and editing\n');
