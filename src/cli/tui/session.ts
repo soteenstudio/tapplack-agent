@@ -523,6 +523,14 @@ export class TuiSession {
         this.store.cycleView(-1);
         break;
       case 'esc':
+        if (this.store.state.configEditing) {
+          this.store.setConfigEditing(false);
+          this.store.setPrompting(false);
+          this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
+          this.inputLine.reset();
+          this.renderNow();
+          return;
+        }
         this.suggestions = [];
         break;
       case 'enter':
@@ -615,54 +623,65 @@ export class TuiSession {
       const section = this.store.state.configSection ?? "providers";
       const lines: string[] = [];
 
+      const push = (line: string): void => { lines.push(line); };
+      const kv = (key: string, value: string): string => key + " = " + value;
+
       if (section === "providers") {
-        lines.push("MODE: " + cfg.mode);
-        lines.push("SINGLE AGENT: " + cfg.singleAgent);
-        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
-        lines.push("WORKFLOW ORDER: " + cfg.workflowOrder.join(", "));
-        lines.push("DEFAULT PROVIDER: " + cfg.defaultProvider);
-        lines.push("");
-        lines.push("--- PROVIDERS ---");
+        push(kv("MODE", cfg.mode));
+        push(kv("SINGLE AGENT", cfg.singleAgent));
+        push(kv("FINAL AGENT", cfg.finalAgent ?? "(none)"));
+        push(kv("WORKFLOW ORDER", cfg.workflowOrder.join(", ")));
+        push(kv("DEFAULT PROVIDER", cfg.defaultProvider));
+        push("");
+        push("--- PROVIDERS ---");
         for (const [id, p] of Object.entries(cfg.providers)) {
-          lines.push(id + " | providerKind=openai-compatible | model=" + (p.model ?? "(default)") + " | baseUrl=" + (p.baseUrl ?? "(default)") + " | apiKey=" + maskSecret(p.apiKey));
+          push(kv(id + ".model", p.model ?? "(default)"));
+          push(kv(id + ".baseUrl", p.baseUrl ?? "(default)"));
+          push(kv(id + ".apiKey", maskSecret(p.apiKey)));
         }
-        lines.push("");
-        lines.push("Tip: edit model/baseUrl/apiKey per provider.");
+        push("");
+        push("Tip: edit provider model/baseUrl/apiKey.");
       } else if (section === "agents") {
-        lines.push("MODE: " + cfg.mode);
-        lines.push("SINGLE AGENT: " + cfg.singleAgent);
-        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
-        lines.push("");
-        lines.push("--- AGENTS ---");
+        push(kv("MODE", cfg.mode));
+        push(kv("SINGLE AGENT", cfg.singleAgent));
+        push(kv("FINAL AGENT", cfg.finalAgent ?? "(none)"));
+        push("");
+        push("--- AGENTS ---");
         for (const [id, a] of Object.entries(cfg.agents)) {
-          lines.push(id + " | title=" + (a.title ?? "(default)") + " | provider=" + a.provider + " | model=" + (a.model ?? "(default)") + " | autoApply=" + a.autoApply + " | skillMode=" + (a.skillMode ?? "off"));
+          push(kv(id + ".title", a.title ?? "(default)"));
+          push(kv(id + ".provider", a.provider ?? "(default)"));
+          push(kv(id + ".model", a.model ?? "(default)"));
+          push(kv(id + ".autoApply", String(a.autoApply)));
+          push(kv(id + ".skillMode", a.skillMode ?? "off"));
         }
-        lines.push("");
-        lines.push("Tip: edit provider/model/autoApply per agent.");
+        push("");
+        push("Tip: edit agent provider/model/autoApply/skillMode.");
       } else {
-        lines.push("COMPANY: " + cfg.company.name);
-        lines.push("TAGLINE: " + cfg.company.tagline);
-        lines.push("MISSION: " + cfg.company.mission);
-        lines.push("");
-        lines.push("--- RUNTIME ---");
-        lines.push("MODE: " + cfg.mode);
-        lines.push("SINGLE AGENT: " + cfg.singleAgent);
-        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
-        lines.push("WORKFLOW ORDER: " + cfg.workflowOrder.join(", "));
-        lines.push("DEFAULT PROVIDER: " + cfg.defaultProvider);
-        lines.push("WORKSPACE: " + cfg.runtime.workspaceDir);
-        lines.push("RUNS DIR: " + cfg.runtime.runsDir);
-        lines.push("LOG LEVEL: " + cfg.runtime.logLevel);
-        lines.push("MAX TOOL ROUNDS: " + cfg.runtime.maxToolRounds);
-        lines.push("MAX AGENT CALLS: " + cfg.runtime.maxAgentCallsPerRun);
-        lines.push("REQUEST TIMEOUT MS: " + cfg.runtime.requestTimeoutMs);
-        lines.push("MAX TASK RETRIES: " + cfg.runtime.maxTaskRetries);
-        lines.push("ALLOW NETWORK TOOLS: " + cfg.runtime.allowNetworkTools);
-        lines.push("ERROR LOGS DIR: " + (cfg.runtime.errorLogsDir || "(default)"));
-        lines.push("");
-        lines.push("SKILLS:");
+        // runtime + company
+        push(kv("COMPANY.name", cfg.company.name));
+        push(kv("COMPANY.tagline", cfg.company.tagline));
+        push(kv("COMPANY.mission", cfg.company.mission));
+        push("");
+        push("--- RUNTIME ---");
+        push(kv("MODE", cfg.mode));
+        push(kv("SINGLE AGENT", cfg.singleAgent));
+        push(kv("FINAL AGENT", cfg.finalAgent ?? "(none)"));
+        push(kv("WORKFLOW ORDER", cfg.workflowOrder.join(", ")));
+        push(kv("DEFAULT PROVIDER", cfg.defaultProvider));
+        push(kv("WORKSPACE", cfg.runtime.workspaceDir));
+        push(kv("RUNS DIR", cfg.runtime.runsDir));
+        push(kv("LOG LEVEL", cfg.runtime.logLevel));
+        push(kv("MAX TOOL ROUNDS", String(cfg.runtime.maxToolRounds)));
+        push(kv("MAX AGENT CALLS", String(cfg.runtime.maxAgentCallsPerRun)));
+        push(kv("REQUEST TIMEOUT MS", String(cfg.runtime.requestTimeoutMs)));
+        push(kv("MAX TASK RETRIES", String(cfg.runtime.maxTaskRetries)));
+        push(kv("ALLOW NETWORK TOOLS", String(cfg.runtime.allowNetworkTools)));
+        push(kv("ERROR LOGS DIR", cfg.runtime.errorLogsDir || "(default)"));
+        push("");
+        push("SKILLS:");
         for (const [id, s] of Object.entries(cfg.skills)) {
-          lines.push("  " + id + " | enabled=" + (s.enabled ?? true) + " | path=" + (s.path ?? "(inline)"));
+          push(kv("skills." + id + ".enabled", String(s.enabled ?? true)));
+          push(kv("skills." + id + ".path", s.path ?? "(inline)"));
         }
       }
 
@@ -684,15 +703,14 @@ export class TuiSession {
     const line = items[idx];
     if (!line) return;
 
-    // Skip header/tip lines: only edit lines that look like "key | ..." or "key=value"
+    // Skip header/tip lines: only edit lines that look like "KEY = VALUE"
     if (line.startsWith("---") || line.startsWith("Tip:") || line.startsWith("  ") || line.trim().length === 0) return;
+    if (!line.includes(" = ")) return;
 
-    // Parse: "section | key=value | key=value ..."  or "key=value"
-    const parts = line.split(" | ");
-    const lastPart = parts[parts.length - 1]?.trim() ?? "";
-    const kv = lastPart.split("=");
-    const key = kv[0]?.trim() ?? "";
-    const currentValue = kv.slice(1).join("=").trim();
+    // Parse: "KEY = VALUE"
+    const eq = line.indexOf(" = ");
+    const key = line.slice(0, eq).trim();
+    const currentValue = line.slice(eq + 3).trim();
 
     if (!key) return;
 
@@ -709,46 +727,93 @@ export class TuiSession {
       const loaded = loadTapplackConfig({ fresh: true });
       const cfg = loaded.config;
       const section = this.store.state.configSection ?? "providers";
-      const items = this.store.state.configLines;
-      const idx = this.store.state.configIndex;
-      const line = items[idx] ?? "";
 
       if (section === "providers") {
-        const providerId = line.split(" | ")[0]?.trim();
-        if (providerId && cfg.providers[providerId]) {
-          const p = cfg.providers[providerId];
-          if (key === "model") p.model = value || undefined;
-          else if (key === "baseUrl") p.baseUrl = value || undefined;
-          else if (key === "apiKey") p.apiKey = value || undefined;
-        }
-      } else if (section === "agents") {
-        const agentId = line.split(" | ")[0]?.trim();
-        if (agentId && cfg.agents[agentId]) {
-          const a = cfg.agents[agentId];
-          if (key === "title") a.title = value || undefined;
-          else if (key === "provider") a.provider = value as any;
-          else if (key === "model") a.model = value || undefined;
-          else if (key === "autoApply") a.autoApply = value === "true";
-          else if (key === "skillMode") a.skillMode = value as any;
-        }
-      } else {
+        // Top-level keys: MODE, SINGLE AGENT, FINAL AGENT, WORKFLOW ORDER, DEFAULT PROVIDER
+        // Provider keys: <providerId>.model | .baseUrl | .apiKey
         if (key === "MODE") cfg.mode = value === "multi" ? "multi" : "single";
         else if (key === "SINGLE AGENT") cfg.singleAgent = value;
         else if (key === "FINAL AGENT") cfg.finalAgent = value || null;
         else if (key === "WORKFLOW ORDER") cfg.workflowOrder = value.split(",").map((s) => s.trim()).filter(Boolean);
         else if (key === "DEFAULT PROVIDER") cfg.defaultProvider = value as any;
-        else if (key === "COMPANY") cfg.company.name = value;
-        else if (key === "TAGLINE") cfg.company.tagline = value;
-        else if (key === "MISSION") cfg.company.mission = value;
-        else if (key === "WORKSPACE") cfg.runtime.workspaceDir = value;
-        else if (key === "RUNS DIR") cfg.runtime.runsDir = value;
-        else if (key === "LOG LEVEL") cfg.runtime.logLevel = value as any;
-        else if (key === "MAX TOOL ROUNDS") cfg.runtime.maxToolRounds = Number(value) || 8;
-        else if (key === "MAX AGENT CALLS") cfg.runtime.maxAgentCallsPerRun = Number(value) || 24;
-        else if (key === "REQUEST TIMEOUT MS") cfg.runtime.requestTimeoutMs = Number(value) || 120000;
-        else if (key === "MAX TASK RETRIES") cfg.runtime.maxTaskRetries = Number(value) || 3;
-        else if (key === "ALLOW NETWORK TOOLS") cfg.runtime.allowNetworkTools = value === "true";
-        else if (key === "ERROR LOGS DIR") cfg.runtime.errorLogsDir = value || "";
+        else {
+          const dot = key.indexOf(".");
+          if (dot > 0) {
+            const providerId = key.slice(0, dot);
+            const field = key.slice(dot + 1);
+            if (cfg.providers[providerId]) {
+              const p = cfg.providers[providerId];
+              if (field === "model") p.model = value || undefined;
+              else if (field === "baseUrl") p.baseUrl = value || undefined;
+              else if (field === "apiKey") p.apiKey = value || undefined;
+            }
+          }
+        }
+      } else if (section === "agents") {
+        if (key === "MODE") cfg.mode = value === "multi" ? "multi" : "single";
+        else if (key === "SINGLE AGENT") cfg.singleAgent = value;
+        else if (key === "FINAL AGENT") cfg.finalAgent = value || null;
+        else {
+          const dot = key.indexOf(".");
+          if (dot > 0) {
+            const agentId = key.slice(0, dot);
+            const field = key.slice(dot + 1);
+            if (cfg.agents[agentId]) {
+              const a = cfg.agents[agentId];
+              if (field === "title") a.title = value || undefined;
+              else if (field === "provider") a.provider = value as any;
+              else if (field === "model") a.model = value || undefined;
+              else if (field === "autoApply") a.autoApply = value === "true";
+              else if (field === "skillMode") a.skillMode = value as any;
+            }
+          }
+        }
+      } else {
+        // runtime / company
+        const dot = key.indexOf(".");
+        if (dot > 0) {
+          const prefix = key.slice(0, dot);
+          const field = key.slice(dot + 1);
+          if (prefix === "COMPANY") {
+            if (field === "name") cfg.company.name = value;
+            else if (field === "tagline") cfg.company.tagline = value;
+            else if (field === "mission") cfg.company.mission = value;
+          } else if (prefix === "skills") {
+            const secondDot = field.indexOf(".");
+            if (secondDot > 0) {
+              const skillId = field.slice(0, secondDot);
+              const skillField = field.slice(secondDot + 1);
+              const s = cfg.skills[skillId];
+              if (s) {
+                if (skillField === "enabled") s.enabled = value === "true";
+                else if (skillField === "path") s.path = value || undefined;
+              }
+            }
+          } else {
+            // runtime fields
+            if (field === "MODE") cfg.mode = value === "multi" ? "multi" : "single";
+            else if (field === "SINGLE AGENT") cfg.singleAgent = value;
+            else if (field === "FINAL AGENT") cfg.finalAgent = value || null;
+            else if (field === "WORKFLOW ORDER") cfg.workflowOrder = value.split(",").map((s) => s.trim()).filter(Boolean);
+            else if (field === "DEFAULT PROVIDER") cfg.defaultProvider = value as any;
+            else if (field === "WORKSPACE") cfg.runtime.workspaceDir = value;
+            else if (field === "RUNS DIR") cfg.runtime.runsDir = value;
+            else if (field === "LOG LEVEL") cfg.runtime.logLevel = value as any;
+            else if (field === "MAX TOOL ROUNDS") cfg.runtime.maxToolRounds = Number(value) || 8;
+            else if (field === "MAX AGENT CALLS") cfg.runtime.maxAgentCallsPerRun = Number(value) || 24;
+            else if (field === "REQUEST TIMEOUT MS") cfg.runtime.requestTimeoutMs = Number(value) || 120000;
+            else if (field === "MAX TASK RETRIES") cfg.runtime.maxTaskRetries = Number(value) || 3;
+            else if (field === "ALLOW NETWORK TOOLS") cfg.runtime.allowNetworkTools = value === "true";
+            else if (field === "ERROR LOGS DIR") cfg.runtime.errorLogsDir = value || "";
+          }
+        } else {
+          // top-level runtime keys without dot prefix
+          if (key === "MODE") cfg.mode = value === "multi" ? "multi" : "single";
+          else if (key === "SINGLE AGENT") cfg.singleAgent = value;
+          else if (key === "FINAL AGENT") cfg.finalAgent = value || null;
+          else if (key === "WORKFLOW ORDER") cfg.workflowOrder = value.split(",").map((s) => s.trim()).filter(Boolean);
+          else if (key === "DEFAULT PROVIDER") cfg.defaultProvider = value as any;
+        }
       }
 
       saveTapplackConfig(cfg);

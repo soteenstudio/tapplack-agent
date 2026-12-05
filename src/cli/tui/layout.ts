@@ -319,38 +319,92 @@ function menuBody(state: TuiState, width: number, height: number): string[] {
 }
 
 function configBody(state: TuiState, width: number, height: number): string[] {
-  const lines: string[] = [paint('CONFIG', 'bold', 'brightMagenta'), ''];
-
+  const lines: string[] = [];
   const section = state.configSection ?? 'providers';
-  const sectionLabels: Record<string, string> = {
-    providers: 'PROVIDERS (API keys, models, base URLs)',
-    agents: 'AGENTS (provider + model per agent)',
-    runtime: 'RUNTIME (mode, agent, workflow)',
+
+  const sectionLabels: Record<string, { label: string; tone: 'brightMagenta' | 'brightCyan' | 'brightYellow' }> = {
+    providers: { label: 'PROVIDERS', tone: 'brightMagenta' },
+    agents: { label: 'AGENTS', tone: 'brightCyan' },
+    runtime: { label: 'RUNTIME', tone: 'brightYellow' },
   };
-  const label = sectionLabels[section] ?? sectionLabels.providers;
-  const short = (section[0] ?? 'P').toUpperCase() + (section[1] ?? 'R').toUpperCase() + (section[2] ?? 'V').toUpperCase();
+  const sec = (sectionLabels[section as keyof typeof sectionLabels] ?? sectionLabels.providers)!;
+
+  // Section header
+  const header = paint(`┤ ${sec.label} ├`, 'bold', sec.tone);
+  lines.push(header + ' '.repeat(Math.max(0, width - visibleLength(header))));
   lines.push(
-    `  ${paint('Section:', 'dim')} ${label}  ${paint(`(${short})`, 'dim')}`,
+    `  ${paint('◀▶', 'dim')} section  ${paint('↑↓', 'dim')} move  ${paint('Enter', 'dim')} edit  ${paint('s', 'dim')} save  ${paint('q/Esc', 'dim')} back`,
   );
   lines.push('');
 
   const items = state.configLines;
-  const start = Math.max(0, Math.min(state.configIndex, Math.max(0, items.length - 1)));
-  const visible = Math.max(1, height - 6);
-  const displayStart = Math.max(0, Math.min(start, Math.max(0, items.length - visible)));
+  const total = items.length;
+  const visible = Math.max(1, height - 5);
+  const start = Math.max(0, Math.min(state.configIndex, Math.max(0, total - 1)));
+  const displayStart = Math.max(0, Math.min(start, Math.max(0, total - visible)));
 
-  for (let i = displayStart; i < Math.min(items.length, displayStart + visible); i += 1) {
+  for (let i = displayStart; i < Math.min(total, displayStart + visible); i += 1) {
     const selected = i === state.configIndex;
-    const marker = selected ? paint('▸', 'bold', 'brightCyan') : ' ';
-    const value = items[i] ?? '';
-    const line = `  ${marker} ${truncateVisible(value, width - 6)}`;
-    lines.push(selected ? paint(line, 'bold', 'brightCyan') : line);
+    const marker = selected ? paint('▸', 'bold', 'brightCyan') : paint(' ', 'dim');
+    const raw = items[i] ?? '';
+
+    // Section separators
+    if (raw.startsWith('---')) {
+      lines.push(paint(`  ${raw}`, 'dim'));
+      continue;
+    }
+    // Tips
+    if (raw.startsWith('Tip:')) {
+      lines.push(paint(`  ${raw}`, 'dim', 'italic'));
+      continue;
+    }
+    // Empty lines
+    if (raw.trim().length === 0) {
+      lines.push('');
+      continue;
+    }
+
+    // Parse "KEY = VALUE"
+    const eq = raw.indexOf(' = ');
+    let keyPart = raw;
+    let valuePart = '';
+    if (eq > 0) {
+      keyPart = raw.slice(0, eq);
+      valuePart = raw.slice(eq + 3);
+    }
+
+    const keyCol = 4;
+    const valStart = Math.min(keyCol + 26, width - 10);
+    const keyText = truncateVisible(keyPart, Math.max(8, valStart - keyCol - 2));
+    const valText = truncateVisible(valuePart, Math.max(8, width - valStart - 2));
+
+    let line: string;
+    if (selected) {
+      // Selected: highlight whole row with bright cyan
+      const paddedKey = keyText.padEnd(Math.max(8, valStart - keyCol - 2));
+      const paddedVal = valText.padEnd(Math.max(8, width - valStart - 2));
+      line = `  ${paddedKey} ${paddedVal}`;
+      line = truncateVisible(line, width - 2);
+      lines.push(paint(`  ${marker} ${line}`, 'bold', 'brightCyan'));
+    } else {
+      // Unselected: key in section tone, value in gray
+      const paddedKey = keyText.padEnd(Math.max(8, valStart - keyCol - 2));
+      lines.push(
+        `  ${marker} ${paint(paddedKey, sec.tone)} ${paint(valText, 'gray')}`,
+      );
+    }
   }
 
-  lines.push('');
+  // Fill remaining rows
+  while (lines.length < height - 1) lines.push('');
+
+  // Footer hint
+  const hint = state.configEditing
+    ? 'Enter save · Esc cancel'
+    : 'Enter edit';
   lines.push(
     paint(
-      `  ↑↓ move · ${state.configEditing ? 'Enter save · Esc cancel' : 'Enter edit'} · s save config · r reset · q/back · 1-6 jump`,
+      `  ${hint}   ${paint('s', 'dim')} save config   ${paint('r', 'dim')} reload   ${paint('q/Esc', 'dim')} back`,
       'dim',
     ),
   );
@@ -397,6 +451,7 @@ function renderInput(state: TuiState, width: number): { line: string; cursorCol:
   const prefix = start > 0 ? paint('…', 'dim') : '';
 
   if (!state.prompting) {
+    // In CONFIG view the input bar always shows idle status; no live typing.
     const status = state.execution.active
       ? paint('running — Ctrl+C to abort', 'dim')
       : paint('(idle)', 'dim');
