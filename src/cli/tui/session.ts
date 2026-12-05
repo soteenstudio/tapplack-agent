@@ -450,6 +450,7 @@ export class TuiSession {
         const cur = sections.indexOf(curSection);
         const next = sections[(cur + (key.type === 'right' ? 1 : -1) + sections.length) % sections.length]!;
         this.store.setConfigSection(next);
+        this.loadConfig();
         this.renderNow();
         return;
       }
@@ -792,7 +793,7 @@ export class TuiSession {
 
   private closeMenu(selected?: ViewId): void {
     this.menuMode = false;
-    this.store.setView(selected ?? this.menuPreviousView);
+    this.setView(selected ?? this.menuPreviousView);
     if (this.pendingRead) this.store.setPrompting(true);
     this.renderNow();
     const resolve = this.menuResolve;
