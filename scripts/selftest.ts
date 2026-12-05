@@ -978,6 +978,25 @@ async function main(): Promise<void> {
     check('config editing off', store.state.configEditing === false, String(store.state.configEditing));
   }
 
+  process.stdout.write('\nCONFIG: loadConfig populates configLines\n');
+  {
+    const outChunks: string[] = [];
+    const tui = new TuiSession({
+      enabled: false,
+      out: (text) => outChunks.push(text),
+      columns: () => 80,
+      rows: () => 24,
+      now: () => 0,
+    });
+    tui.setView('config');
+    const anyTui = tui as unknown as {
+      store: { state: { configLines: string[]; configSection: string } };
+    };
+    check('config view loads config lines', anyTui.store.state.configLines.length > 0, String(anyTui.store.state.configLines.length));
+    check('config section is providers by default', anyTui.store.state.configSection === 'providers', anyTui.store.state.configSection);
+    tui.dispose();
+  }
+
   process.stdout.write('\nSKILLS: discovery, frontmatter, and registry\n');
   const skillRoot = join(workspace, '.tapplack', 'skills');
   const skillDir = join(skillRoot, 'pdf_report');
