@@ -250,6 +250,8 @@ function buildRuntime(): RuntimeConfig {
     workspaceDir: env.getPath('DEFAULT_WORKSPACE', './workspace'),
     runsDir: env.getPath('DEFAULT_RUNS_DIR', './runs'),
     allowNetworkTools: env.getBool('ALLOW_NETWORK_TOOLS', true),
+    maxTaskRetries: env.getNumber('MAX_TASK_RETRIES', 3),
+    errorLogsDir: env.get('ERROR_LOGS_DIR'),
   };
 }
 

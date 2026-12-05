@@ -198,6 +198,8 @@ export function createDefaultConfig(): AtmaGlobalConfig {
       workspaceDir: './workspace',
       runsDir: './runs',
       allowNetworkTools: false,
+      maxTaskRetries: 3,
+      errorLogsDir: '',
     },
     providers: {
       gemini: { apiKey: '', model: 'gemini-2.5-flash' },
@@ -647,6 +649,11 @@ function normalizeConfig(raw: unknown): AtmaGlobalConfig {
         typeof runtime['allowNetworkTools'] === 'boolean'
           ? runtime['allowNetworkTools']
           : defaults.runtime.allowNetworkTools,
+      maxTaskRetries: positiveNumber(runtime['maxTaskRetries'], defaults.runtime.maxTaskRetries),
+      errorLogsDir:
+        typeof runtime['errorLogsDir'] === 'string' && runtime['errorLogsDir'].length > 0
+          ? runtime['errorLogsDir']
+          : defaults.runtime.errorLogsDir,
     },
     providers: normalizedProviders,
     agents: normalizedAgents,

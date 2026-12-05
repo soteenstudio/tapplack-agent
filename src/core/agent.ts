@@ -10,6 +10,9 @@
 
 import { executeTool } from '../tools/index.js';
 import { userText } from '../types.js';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import type {
   CompanyConfig,
   ConversationMessage,
@@ -25,6 +28,7 @@ import type {
   ToolCall,
   ToolContext,
   ToolDefinition,
+  ToolResult,
 } from '../types.js';
 import type { ProviderFactory } from '../providers/provider.factory.js';
 import type { Logger } from '../utils/logger.js';
@@ -44,6 +48,8 @@ export interface AgentInvocation {
   /** Side-effect actions already applied by the operator (across invocations).
    *  The agent must not repeat them; they are also used to skip re-execution. */
   appliedActions?: { tool: string; args: Record<string, unknown> }[];
+  /** Paths to temp files containing error logs from previous failed attempts. */
+  errorLogPaths?: string[];
 }
 
 export interface ToolTrace {
@@ -75,6 +81,8 @@ export interface AgentRunRecord {
   pendingApproval: PendingApproval | null;
   /** Side-effect actions applied during this invocation (in order). */
   appliedActions: { tool: string; args: Record<string, unknown> }[];
+  /** Path to a temp file containing the full error log, if the run failed. */
+  errorLogPath?: string;
 }
 
 export interface AgentDeps {
@@ -85,6 +93,8 @@ export interface AgentDeps {
   tools: Map<string, Tool>;
   /** Optional hook used by the CLI to stream file changes as diffs. */
   onFileChange?: (event: FileChangeEvent) => void;
+  /** Directory where error log files are written. */
+  errorLogsDir?: string;
 }
 
 const MAX_CONTEXT_CHARS = 24_000;
@@ -100,10 +110,12 @@ export class Agent {
   private readonly skillSection: string;
   private readonly skillsUsed = new Set<string>();
   private readonly autoApply: boolean;
+  private errorLogDir: string;
   private pendingApproval: PendingApproval | null = null;
   /** Side-effect actions already applied (carried from a previous invocation or applied earlier in this one). */
   private appliedActions: { tool: string; args: Record<string, unknown> }[] = [];
   private appliedSignatures = new Set<string>();
+  private lastErrorLogPath: string | null = null;
 
   constructor(role: RoleConfig, deps: AgentDeps) {
     this.role = role;
@@ -115,6 +127,10 @@ export class Agent {
     this.tools.push(...skillSetup.extraTools);
     this.skillSection = skillSetup.section;
     this.systemPrompt = this.buildSystemPrompt();
+
+    // Create a unique error log directory for this agent invocation.
+    const baseDir = deps.errorLogsDir ?? join(tmpdir(), 'atma-agent-errors');
+    this.errorLogDir = baseDir;
     this.autoApply = this.role.autoApply ?? true;
   }
 
@@ -135,7 +151,14 @@ export class Agent {
     const toolTrace: ToolTrace[] = [];
 
     const messages: ConversationMessage[] = [
-      userText(this.buildUserMessage(input.brief, input.context, input.appliedActions)),
+      userText(
+        this.buildUserMessage(
+          input.brief,
+          input.context,
+          input.appliedActions,
+          input.errorLogPaths,
+        ),
+      ),
     ];
 
     const tokenBudget = input.tokenBudget ?? 120_000;
@@ -152,6 +175,11 @@ export class Agent {
     parentSignal?.addEventListener('abort', onAbort, { once: true });
     this.pendingApproval = null;
     this.appliedActions = [];
+    this.lastErrorLogPath = null;
+
+    // Ensure the error log directory exists for this invocation.
+    await mkdir(this.errorLogDir, { recursive: true });
+    this.errorLogDir = await mkdtemp(join(this.errorLogDir, `run-${Date.now()}-`));
     this.appliedSignatures.clear();
     for (const action of input.appliedActions ?? []) {
       const sig = signature(action.tool, action.args);
@@ -254,6 +282,7 @@ export class Agent {
       output: text.trim(),
       pendingApproval: this.pendingApproval,
       appliedActions: [...this.appliedActions],
+      ...(this.lastErrorLogPath ? { errorLogPath: this.lastErrorLogPath } : {}),
     };
 
     this.logger.success(
@@ -380,12 +409,14 @@ export class Agent {
       const tool = this.tools.find((t) => t.definition.name === call.name);
       if (!tool) {
         const message = `Unknown tool "${call.name}". Available: ${this.tools.map((t) => t.definition.name).join(', ')}`;
-        trace.push({ name: call.name, ok: false, args: call.arguments, resultPreview: message });
+        const logPath = await this.writeErrorLog(call.name || 'unknown_tool', message);
+        const content = `[ERROR LOG SAVED TO: ${logPath}]\n${message}\nRead the log file if you need the full details, then pick a valid tool.`;
+        trace.push({ name: call.name, ok: false, args: call.arguments, resultPreview: content.slice(0, 240) });
         blocks.push({
           type: 'tool_result',
           toolUseId: call.id,
           name: call.name,
-          content: message,
+          content,
           isError: true,
         });
         continue;
@@ -429,8 +460,31 @@ export class Agent {
         continue;
       }
 
-      const result = await executeTool(tool, call.id, call.arguments, ctx);
-      const content = clamp(result.content, MAX_TOOL_RESULT_CHARS);
+      let result: ToolResult;
+      try {
+        result = await executeTool(tool, call.id, call.arguments, ctx);
+      } catch (error) {
+        // Belt-and-suspenders: executeTool is designed never to throw, but if it
+        // ever does we treat it as a tool failure rather than killing the agent loop.
+        result = {
+          toolCallId: call.id,
+          name: call.name,
+          ok: false,
+          content: `Tool executor crashed: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+
+      // Offload the full error detail (message / stack / stderr) to a temp file
+      // so the context window is not filled with log text. The agent receives a
+      // short summary plus the log path, and can read the file selectively when
+      // it needs to debug.
+      let content: string;
+      if (!result.ok) {
+        const logPath = await this.writeErrorLog(result.name, result.content);
+        content = `[ERROR LOG SAVED TO: ${logPath}]\n${this.errorSummary(result.name, result.content)}\nRead the log file above selectively with read_file if you need the full details for debugging.`;
+      } else {
+        content = clamp(result.content, MAX_TOOL_RESULT_CHARS);
+      }
 
       if (isSideEffecting && result.ok && !this.appliedSignatures.has(sig)) {
         this.appliedSignatures.add(sig);
@@ -454,6 +508,57 @@ export class Agent {
     }
 
     return blocks;
+  }
+
+  /**
+   * Write an error message to a temp file and return its path. Keeps long
+   * error text out of the conversation context.
+   */
+  private async writeErrorLog(toolName: string, error: string): Promise<string> {
+    const safeName = toolName.replace(/[^a-z0-9_-]/gi, '_');
+    const fileName = `${safeName}-${Date.now()}.log`;
+    const filePath = join(this.errorLogDir, fileName);
+    await writeFile(filePath, error, 'utf8');
+    this.lastErrorLogPath = filePath;
+    return filePath;
+  }
+
+  /**
+   * Extract a one-line error-type summary so the agent can decide its next
+   * approach without reading the whole log file. Part of the graceful-recovery
+   * pipeline: every failed tool result is offloaded to a temp file and the
+   * agent is expected to inspect the cause and try an alternative.
+   */
+  private errorSummary(_toolName: string, content: string): string {
+    const lower = content.toLowerCase();
+    if (lower.includes('not whitelisted') || lower.includes('command rejected')) {
+      return 'command rejected by policy';
+    }
+    // Command-not-found / ENOENT on the executable (not a file read error).
+    if ((lower.includes('command not found') || lower.includes('enoent')) &&
+        (lower.includes('is not executable on path') || lower.includes('spawn error') || lower.includes('not found on path'))) {
+      return 'command not found on PATH';
+    }
+    // EINVAL must be classified before the generic exit/spawn summaries: a
+    // failed spawn reports exit=null plus "spawn error", which would otherwise
+    // mask the EINVAL cause.
+    if (lower.includes('einval')) return 'spawn failed with EINVAL';
+    if (lower.includes('exit=') && lower.includes('!== 0') === false) {
+      return 'command exited non-zero';
+    }
+    if (lower.includes('timed out') || lower.includes('timeout')) return 'command timed out';
+    if (lower.includes('spawn error')) return 'command failed to spawn';
+    if (lower.includes('failed to read') || lower.includes('enoent')) return 'file read failed';
+    if (lower.includes('failed to write')) return 'file write failed';
+    if (lower.includes('failed to delete')) return 'file delete failed';
+    if (lower.includes('failed to rename')) return 'file rename failed';
+    if (lower.includes('search failed')) return 'web search failed';
+    if (lower.includes('fetch failed')) return 'web fetch failed';
+    if (lower.includes('unknown tool') || lower.includes('unknown skill')) {
+      return 'unknown tool / skill';
+    }
+    if (lower.includes('stack trace')) return 'runtime error';
+    return 'tool error';
   }
 
   private buildSystemPrompt(): string {
@@ -494,18 +599,89 @@ export class Agent {
       this.tools.length > 0
         ? `\n\n# TOOLS AVAILABLE TO YOU\n${this.tools
             .map((t) => `- ${t.definition.name}: ${t.definition.description.split('.')[0]}.`)
-            .join('\n')}\nUse tools to inspect reality before asserting it. Paths are workspace-relative. IMPORTANT: This project has "type": "module" in package.json, so all .js files are ES modules. Use import/export syntax, NOT require(). If you need CommonJS, rename the file to .cjs. Before running any file with node, ALWAYS verify it exists first using read_file or list_dir. Always include the full file extension (e.g. node add.js, NOT node add). Check workspace contents before executing commands. If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using web_search and then web_fetch to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code. After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.`
+            .join('\n')}\nUse tools to inspect reality before asserting it. Paths are workspace-relative. IMPORTANT: This project has "type": "module" in package.json, so all .js files are ES modules. Use import/export syntax, NOT require(). If you need CommonJS, rename the file to .cjs. Before running any file with node, ALWAYS verify it exists first using read_file or list_dir. Always include the full file extension (e.g. node add.js, NOT node add). Never wrap a shell command inside node: node's -c/--check flags syntax-check a FILE, so running \`node -c "git status"\` looks for a file named "git status" and fails with "Cannot find module". Run commands directly as their own executable (e.g. \`git status\`, not \`node -c "git status"\`). Check workspace contents before executing commands. If the task requires a feature, library, API, or fact you do not know or are unsure about, you MUST search the web first using web_search and then web_fetch to read the official documentation or current reference. Do not guess versions, syntax, or behavior. Always verify against real sources before writing code. After writing code, you MUST test it using available tools (run_command, node, tsc, etc.) and verify it works correctly. If there is any error, fix it immediately and test again. Do not stop until the code runs without errors or you have genuinely exhausted all reasonable fixes.`
         : '\n\n# TOOLS AVAILABLE TO YOU\nNone. You reason and write only; you cannot read files or run commands.';
 
-    return composeSystemPrompt(`${rolePrompt}${this.skillSection}${toolNote}`, companyContext);
+    const errorLogNote = `
+# ERROR LOG FILES (read selectively to protect the context window)
+When a tool result begins with "[ERROR LOG SAVED TO: <path>]", the full error
+detail (message, stack trace, exit code, stderr) has been written to that
+temporary file. You receive only a short summary plus the path above.
+
+Rules for reading error logs:
+- A failed tool result is part of the execution flow, not a crash and not the
+  end of the task. You MUST evaluate the root cause and continue with a
+  corrective or alternative step; never stop silently on an error.
+- Do NOT paste the whole log file into the conversation unless absolutely needed.
+- Read it selectively with read_file (you can use start_line / end_line) only
+  when you need the full details to debug.
+- After reading, state the cause to yourself and choose a different approach
+  (different command, read related files first, write a simpler version, use
+  web_search/web_fetch for docs). Do not repeat the exact same failing action.
+- Before reporting failure, try at least two different approaches.
+- Only emit \`TASK STATUS: aborted\` followed by a short reason if you have
+  genuinely exhausted reasonable alternatives and cannot proceed.`;
+
+    const gitNote = `
+# GIT WORKFLOW (strict guardrails — enforced by the executor)
+Git add / commit / checkout / push are available, but the following rules are
+mandatory and violations are rejected by the executor:
+
+1. Always inspect before staging. Before \`git add\`, run \`git status\` and
+   \`git diff\` to review exactly what will be staged. Never stage temp/error
+   log files, \`.env\`, \`node_modules\`, build output, or unrelated files.
+   Stage only the files you intentionally changed for this task.
+
+2. Verify before committing. Run the task's main verification commands
+   (e.g. \`node\`, \`tsc\`, tests) and confirm they pass before committing.
+   Do not commit half-baked or broken code.
+
+3. Commit message format. Use Conventional Commits:
+   <type>(<scope>): <description>
+   Valid types: feat, fix, refactor, chore, docs, test, style, perf, ci, build, revert.
+   Example: feat(auth): add login endpoint. Generic messages like "update" or
+   "fix" are rejected by the executor. A -m/--message flag is required.
+
+4. Branch naming. Branch names must be lowercase with digits, hyphens, or
+   slashes only (e.g. feat/login, fix/navbar, agent/readme). No spaces or
+   special characters. Use a type prefix: feat/, fix/, refactor/, chore/,
+   docs/, test/, style/, perf/, ci/, build/, revert/, or agent/.
+
+5. Checkout branches only. Use \`git checkout -b <branch-name>\` to create a
+   new feature branch, or \`git checkout <branch-name>\` to switch to an
+   existing branch. Before switching branches, run \`git status\` to ensure
+   there are no uncommitted changes that could be overwritten or cause
+   confusion — commit or stash them first. Blocked: \`git checkout -- <file>\`,
+   \`git checkout .\`, and checkout to a commit hash or tag (detached HEAD).
+
+6. Branch protection. Never commit or push directly on \`main\` or \`master\`.
+   If the active branch is \`main\` or \`master\`, create a feature branch first
+   (\`git checkout -b <feature-branch>\`), then commit and push to that branch.
+
+7. Push only to feature branches. \`git push origin main\` and
+   \`git push origin master\` are blocked. Push to your feature branch:
+   \`git push -u origin <feature-branch>\`.
+
+8. Destructive git operations are blocked: \`--force\`, \`-f\`, \`--hard\`,
+   \`git reset\`, \`git clean\`, \`git rebase\`, \`git rm\`, \`git mv\`.`;
+
+    return composeSystemPrompt(`${rolePrompt}${this.skillSection}${toolNote}${errorLogNote}${gitNote}`, companyContext);
   }
 
   private buildUserMessage(
     brief: string,
     context?: string,
     appliedActions?: { tool: string; args: Record<string, unknown> }[],
+    errorLogPaths?: string[],
   ): string {
     const parts: string[] = [`## BRIEF\n${brief.trim()}`];
+    if (errorLogPaths && errorLogPaths.length > 0) {
+      parts.push(
+        '## ERROR LOGS FROM PREVIOUS ATTEMPTS\nThe following error log files contain details of why previous attempts failed. Read them to understand what went wrong and avoid repeating the same mistakes:\n' +
+          errorLogPaths.map((p) => `- ${p}`).join('\n') +
+          '\n\nRead each file with read_file before proceeding.',
+      );
+    }
     if (appliedActions && appliedActions.length > 0) {
       parts.push(
         '## ACTIONS ALREADY APPLIED\nThe operator already applied these side-effect actions. Do not repeat them: work from the current workspace state and only handle what remains.\n' +

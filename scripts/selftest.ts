@@ -9,11 +9,13 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { Logger } from '../src/utils/logger.js';
 import { LLMError } from '../src/utils/errors.js';
 import { validateCommand, resolveInsideWorkspace, SafetyError } from '../src/tools/safety.js';
 import { createToolRegistry } from '../src/tools/index.js';
 import { executeTool } from '../src/tools/index.js';
+import { resolveBinary, summarizePath, quoteCmdToken, buildWindowsScriptCommand, normalizeCommandIntent, classifyCommandResult } from '../src/tools/command.tool.js';
 import { Agent } from '../src/core/agent.js';
 import { Orchestrator, parseCeoPlan, extractSection } from '../src/core/orchestrator.js';
 import { classifyIntent } from '../src/core/intent.js';
@@ -79,8 +81,35 @@ async function main(): Promise<void> {
   await expectThrow('rejects control characters', () => validateCommand({ command: 'echo', args: ['hi\nrm -rf /'], allowNetwork: false }), /control characters/);
   check('shell chars are inert, not rejected (no shell is used)', validateCommand({ command: 'echo', args: ['a; b | c'], allowNetwork: false }).args[0] === 'a; b | c');
   await expectThrow('rejects a path as binary', () => validateCommand({ command: './evil.sh', args: [], allowNetwork: false }), /bare binary name/);
-  await expectThrow('rejects git push', () => validateCommand({ command: 'git', args: ['push'], allowNetwork: false }), /forbidden|not permitted/);
+  check('allows git push (no target = current branch)', validateCommand({ command: 'git', args: ['push'], allowNetwork: false }).args[0] === 'push');
+  await expectThrow('rejects git push origin main', () => validateCommand({ command: 'git', args: ['push', 'origin', 'main'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git push origin master', () => validateCommand({ command: 'git', args: ['push', 'origin', 'master'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git reset --hard', () => validateCommand({ command: 'git', args: ['reset', '--hard'], allowNetwork: false }), /forbidden|not permitted/);
+  await expectThrow('rejects git --force flag', () => validateCommand({ command: 'git', args: ['push', '--force'], allowNetwork: false }), /forbidden|not permitted/);
+  await expectThrow('rejects git commit without message', () => validateCommand({ command: 'git', args: ['commit'], allowNetwork: false }), /requires a message/);
+  await expectThrow('rejects non-conventional commit message', () => validateCommand({ command: 'git', args: ['commit', '-m', 'fix stuff'], allowNetwork: false }), /Conventional Commits/);
+  check('allows conventional commit message', validateCommand({ command: 'git', args: ['commit', '-m', 'feat(auth): add login endpoint'], allowNetwork: false }).args[0] === 'commit');
+  check('allows git add', validateCommand({ command: 'git', args: ['add', 'src/foo.ts'], allowNetwork: false }).args[0] === 'add');
   check('allows git status', validateCommand({ command: 'git', args: ['status'], allowNetwork: false }).args[0] === 'status');
+  check('allows git checkout -b feature branch', validateCommand({ command: 'git', args: ['checkout', '-b', 'feat/login'], allowNetwork: false }).args[0] === 'checkout');
+  check('allows git checkout existing branch', validateCommand({ command: 'git', args: ['checkout', 'feat/login'], allowNetwork: false }).args[0] === 'checkout');
+  await expectThrow('rejects git checkout pathspec file', () => validateCommand({ command: 'git', args: ['checkout', '--', 'src/foo.ts'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git checkout dot', () => validateCommand({ command: 'git', args: ['checkout', '.'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git checkout commit hash', () => validateCommand({ command: 'git', args: ['checkout', 'abc1234'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git checkout branch with space', () => validateCommand({ command: 'git', args: ['checkout', '-b', 'my branch'], allowNetwork: false }), /branch name/);
+  await expectThrow('rejects git checkout branch with special char', () => validateCommand({ command: 'git', args: ['checkout', '-b', 'feat/login!'], allowNetwork: false }), /branch name/);
+  check('allows git remote -v', validateCommand({ command: 'git', args: ['remote', '-v'], allowNetwork: false }).args[1] === '-v');
+  check('allows git remote get-url origin', validateCommand({ command: 'git', args: ['remote', 'get-url', 'origin'], allowNetwork: false }).args[1] === 'get-url');
+  await expectThrow('rejects git remote add', () => validateCommand({ command: 'git', args: ['remote', 'add', 'origin', 'https://example.com/repo.git'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git remote set-url', () => validateCommand({ command: 'git', args: ['remote', 'set-url', 'origin', 'https://example.com/repo.git'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git remote remove', () => validateCommand({ command: 'git', args: ['remote', 'remove', 'origin'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git remote rename', () => validateCommand({ command: 'git', args: ['remote', 'rename', 'origin', 'upstream'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git remote prune', () => validateCommand({ command: 'git', args: ['remote', 'prune', 'origin'], allowNetwork: false }), /not permitted/);
+  await expectThrow('rejects git remote without subcommand', () => validateCommand({ command: 'git', args: ['remote'], allowNetwork: false }), /requires a subcommand/);
+  await expectThrow('rejects arg with JSON array remnant', () => validateCommand({ command: 'git', args: ['status', '],command:'], allowNetwork: false }), /JSON\/array remnant/);
+  await expectThrow('rejects arg starting with bracket', () => validateCommand({ command: 'git', args: ['[status'], allowNetwork: false }), /JSON\/array remnant/);
+  check('trims whitespace in args', validateCommand({ command: 'git', args: ['  status  '], allowNetwork: false }).args[0] === 'status');
+  check('sanitizes command name with JSON remnant', validateCommand({ command: 'git],command:', args: ['status'], allowNetwork: false }).binary === 'git');
   await expectThrow('blocks pnpm when network tools are off', () => validateCommand({ command: 'pnpm', args: ['install'], allowNetwork: false }), /network/);
   check('permits pnpm when network tools are on', validateCommand({ command: 'pnpm', args: ['run', 'build'], allowNetwork: true }).binary === 'pnpm');
 
@@ -118,10 +147,185 @@ async function main(): Promise<void> {
   const cmdReject = await executeTool(run, 'c8', { command: 'bash', args: ['-c', 'echo pwned'] }, taskCtx);
   check('run_command refuses non-whitelisted binary', !cmdReject.ok && /not whitelisted/.test(cmdReject.content), cmdReject.content);
 
+  process.stdout.write('\nCOMMAND: ENOENT & resolution\n');
+  const enoOk = await executeTool(run, 'eno-1', { command: 'node', args: ['--version'], timeout_ms: 5000 }, taskCtx);
+  check('run_command resolves node on PATH', enoOk.ok && enoOk.content.includes('v'), enoOk.content.slice(0, 120));
+
+  // resolveBinary should find node on PATH.
+  const resolvedNode = resolveBinary('node');
+  check('resolveBinary finds node on PATH', typeof resolvedNode === 'string' && resolvedNode.length > 0, String(resolvedNode));
+
+  // resolveBinary should return null for a nonexistent binary.
+  const resolvedMissing = resolveBinary('__nonexistent_cmd_xyz__');
+  check('resolveBinary returns null for missing binary', resolvedMissing === null, String(resolvedMissing));
+
+  // summarizePath should return a non-empty PATH description.
+  const pathSummary = summarizePath();
+  check('summarizePath returns PATH info', pathSummary.length > 0 && (pathSummary.includes('dir(s)') || pathSummary.includes('empty PATH')), pathSummary);
+
+  // A nonexistent whitelisted-style command should produce a clear ENOENT error via executeTool.
+  // Since all whitelisted binaries exist on this system, we test via validateCommand + resolveBinary
+  // that a missing binary is detected: validateCommand passes for whitelisted name,
+  // but resolveBinary returns null.
+  // A nonexistent binary should produce a clear ENOENT-style error via executeTool,
+  // without crashing the loop. Temporarily empty PATH to force resolveBinary to fail.
+  const originalPath = process.env['PATH'];
+  process.env['PATH'] = '';
+  const eno = await executeTool(run, 'eno-2', { command: 'node', args: ['--version'], timeout_ms: 5000 }, taskCtx);
+  process.env['PATH'] = originalPath;
+  check('run_command returns ENOENT error for missing binary', !eno.ok && eno.content.includes('not found') && eno.content.includes('PATH'), eno.content.slice(0, 200));
+  check('run_command ENOENT mentions command name', eno.content.includes('node'), eno.content.slice(0, 200));
+  check('run_command ENOENT mentions PATH summary', eno.content.includes('empty PATH'), eno.content.slice(0, 200));
+  check('run_command ENOENT suggests which/where', eno.content.includes('which') || eno.content.includes('where'), eno.content.slice(0, 200));
+
+  const validated = validateCommand({ command: 'git', args: ['status'], allowNetwork: false });
+  check('validateCommand accepts whitelisted git', validated.binary === 'git');
+  const resolvedGit = resolveBinary(validated.binary);
+  check('resolveBinary finds git on PATH', typeof resolvedGit === 'string' && resolvedGit.length > 0, String(resolvedGit));
+
   const cmdInj = await executeTool(run, 'c9', { command: 'echo', args: ['a && rm -rf /'] }, taskCtx);
   check('injection payload is echoed literally, not executed', cmdInj.ok && cmdInj.content.includes('a && rm -rf /'), cmdInj.content);
   const cmdCc = await executeTool(run, 'c10', { command: 'echo', args: ['line1\nline2'] }, taskCtx);
   check('run_command rejects control characters', !cmdCc.ok && /control characters/.test(cmdCc.content), cmdCc.content);
+
+  const cmdSpaced = await executeTool(run, 'c11', { command: 'echo', args: ['hello world'] }, taskCtx);
+  check('run_command handles args with spaces (no shell splitting)', cmdSpaced.ok && cmdSpaced.content.includes('hello world'), cmdSpaced.content);
+
+  process.stdout.write('\nCOMMAND: Windows .cmd spaced-path quoting\n');
+  // The builder must quote a spaced executable path so cmd.exe never splits
+  // "C:\Program Files\nodejs\npm.cmd" into "C:\Program" + "Files\...".
+  check('quoteCmdToken leaves simple tokens untouched', quoteCmdToken('--version') === '--version', quoteCmdToken('--version'));
+  check(
+    'quoteCmdToken quotes a spaced executable path',
+    quoteCmdToken('C:\\Program Files\\nodejs\\npm.cmd') === '"C:\\Program Files\\nodejs\\npm.cmd"',
+    quoteCmdToken('C:\\Program Files\\nodejs\\npm.cmd'),
+  );
+  check('quoteCmdToken quotes cmd metacharacters', quoteCmdToken('a&b') === '"a&b"', quoteCmdToken('a&b'));
+  const builtNpm = buildWindowsScriptCommand('C:\\Program Files\\nodejs\\npm.cmd', ['--version']);
+  check(
+    'buildWindowsScriptCommand quotes spaced path + wraps the command',
+    builtNpm === '""C:\\Program Files\\nodejs\\npm.cmd" --version"',
+    builtNpm,
+  );
+
+  if (process.platform === 'win32') {
+    const comspec = process.env['ComSpec'] || 'cmd.exe';
+    const spacedDir = join(tmpdir(), 'atma spaced cmd test');
+    await mkdir(spacedDir, { recursive: true });
+    const spacedCmd = join(spacedDir, 'echoargs.cmd');
+    await writeFile(spacedCmd, '@echo off\r\necho OK:%*\r\n', 'utf8');
+
+    // Direct spawn of a .cmd with shell:false is exactly what raises EINVAL;
+    // the executor now routes .cmd/.bat through ComSpec to avoid it.
+    const directEinval = await new Promise<string>((resolve) => {
+      let direct: ReturnType<typeof spawn>;
+      try {
+        direct = spawn(spacedCmd, ['--version'], { shell: false, windowsHide: true });
+      } catch (err) {
+        resolve((err as NodeJS.ErrnoException).code ?? (err as Error).message);
+        return;
+      }
+      direct.on('error', (err) => resolve((err as NodeJS.ErrnoException).code ?? err.message));
+      direct.on('close', () => resolve('no-error'));
+    });
+    check('direct .cmd spawn with shell:false raises EINVAL', directEinval === 'EINVAL', directEinval);
+
+    // The executor's path (ComSpec + quoted command + verbatim args) runs a
+    // spaced .cmd successfully, including args with spaces and metacharacters.
+    const builtSpaced = buildWindowsScriptCommand(spacedCmd, ['--version', 'a&b', 'hello world']);
+    const viaCmd = await new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+      let out = '';
+      let err = '';
+      let child: ReturnType<typeof spawn>;
+      try {
+        child = spawn(comspec, ['/d', '/s', '/c', builtSpaced], {
+          shell: false,
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        });
+      } catch (e) {
+        resolve({ code: null, out, err: String(e) });
+        return;
+      }
+      child.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+      child.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+      child.on('error', (e) => resolve({ code: null, out, err: String(e) }));
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    check(
+      'spaced .cmd runs via ComSpec without "C:\\Program" split',
+      viaCmd.code === 0 && viaCmd.out.includes('OK:--version') && !/(is not recognized|C:\\Program)/i.test(viaCmd.err + viaCmd.out),
+      JSON.stringify(viaCmd),
+    );
+    check('spaced .cmd receives args with spaces and metacharacters intact', viaCmd.out.includes('hello world') && viaCmd.out.includes('a&b'), viaCmd.out);
+
+    await rm(spacedDir, { recursive: true, force: true });
+  }
+
+  process.stdout.write('\nCOMMAND: node -c command wrapping (git status)\n');
+  // A shell command must never be passed to node as a file/module path.
+  const remapGit = normalizeCommandIntent('node', ['-c', 'git status']);
+  check('normalizeCommandIntent reroutes node -c "git status" to git', remapGit.binary === 'git' && remapGit.args.join(' ') === 'status', JSON.stringify(remapGit));
+  const remapShort = normalizeCommandIntent('node', ['--check', 'git status --short']);
+  check('normalizeCommandIntent reroutes node --check to git with args', remapShort.binary === 'git' && remapShort.args.join(' ') === 'status --short', JSON.stringify(remapShort));
+  const remapBare = normalizeCommandIntent('node', ['git status']);
+  check('normalizeCommandIntent reroutes bare node "git status"', remapBare.binary === 'git' && remapBare.args[0] === 'status', JSON.stringify(remapBare));
+  const keepFile = normalizeCommandIntent('node', ['-c', 'src/app.js']);
+  check('normalizeCommandIntent leaves a real file check alone', keepFile.binary === 'node' && keepFile.args[1] === 'src/app.js', JSON.stringify(keepFile));
+  const keepGit = normalizeCommandIntent('git', ['status']);
+  check('normalizeCommandIntent leaves git untouched', keepGit.binary === 'git' && keepGit.args[0] === 'status', JSON.stringify(keepGit));
+
+  const nodeCGit = await executeTool(run, 'c12', { command: 'node', args: ['-c', 'git status'] }, taskCtx);
+  check(
+    'run_command never passes "git status" to node as a module path',
+    !nodeCGit.content.includes('Cannot find module') && !nodeCGit.content.includes('node:internal'),
+    nodeCGit.content.slice(0, 240),
+  );
+  check(
+    'git status is executed as git, not node -c',
+    /not a git repository|On branch|nothing to commit|fatal: not a git/i.test(nodeCGit.content),
+    nodeCGit.content.slice(0, 240),
+  );
+
+  process.stdout.write('\nCOMMAND: slow command & timeout\n');
+  const slowOk = await executeTool(
+    run,
+    'slow-1',
+    { command: 'node', args: ['-e', 'setTimeout(() => console.log("slow-done"), 700)'], timeout_ms: 5000 },
+    taskCtx,
+  );
+  check('slow command completes within its timeout', slowOk.ok && slowOk.content.includes('slow-done'), slowOk.content.slice(0, 200));
+
+  const timeoutStarted = Date.now();
+  const timedOut = await executeTool(
+    run,
+    'slow-2',
+    { command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], timeout_ms: 1000 },
+    taskCtx,
+  );
+  const timeoutElapsed = Date.now() - timeoutStarted;
+  check('timeout stops a long-running command', !timedOut.ok && /TIMEOUT/i.test(timedOut.content), timedOut.content.slice(0, 240));
+  check('timeout reports the limit and termination', /exceeded 1000ms|terminated/i.test(timedOut.content), timedOut.content.slice(0, 240));
+  check('timeout resolves promptly instead of hanging', timeoutElapsed < 4000, `${timeoutElapsed}ms`);
+  check('classifyCommandResult marks timeout clearly', classifyCommandResult(timedOut) === 'timeout', classifyCommandResult(timedOut));
+  check('classifyCommandResult marks success', classifyCommandResult(slowOk) === 'ok', classifyCommandResult(slowOk));
+  check('classifyCommandResult marks ordinary failure', classifyCommandResult({ ok: false, content: 'exit=1 boom' }) === 'failed', classifyCommandResult({ ok: false, content: 'exit=1 boom' }));
+
+  const stdinSafe = await executeTool(
+    run,
+    'slow-3',
+    {
+      command: 'node',
+      args: [
+        '--input-type=module',
+        '-e',
+        'import { readFileSync } from "node:fs"; const d = readFileSync(0, "utf8"); console.log("stdin-bytes=" + d.length);',
+      ],
+      timeout_ms: 5000,
+    },
+    taskCtx,
+  );
+  check('command stdin is non-interactive (no hang)', stdinSafe.ok && stdinSafe.content.includes('stdin-bytes=0'), stdinSafe.content.slice(0, 200));
 
   process.stdout.write('\nTOOLS: live file-change diffs\n');
   const changes: FileChange[] = [];
@@ -268,6 +472,108 @@ async function main(): Promise<void> {
   check('final text came from round 2', record.output.includes('HANDOFF: qa_reviewer'));
   check('provider reported honestly', record.provider === 'groq' && record.model === 'stub-model');
   check('system prompt is composed from core + role', agent['systemPrompt'].includes('OPERATING CONTRACT') && agent['systemPrompt'].includes('# ROLE: Senior Engineer'), 'prompt missing sections');
+
+  process.stdout.write('\nAGENT: command error -> temp log -> continue\n');
+  // A failing command (non-zero exit) must be written to a temp log and fed
+  // back to the model, which continues instead of the task dying silently.
+  let failRound = 0;
+  let sawErrorLogRef = false;
+  const failFactory = {
+    resolveChain: async (params: { request: { messages?: unknown[] } }) => {
+      failRound += 1;
+      if (failRound === 1) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'f1', name: 'run_command', arguments: { command: 'node', args: ['-e', 'process.exit(2)'] } }],
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
+          model: 'stub-model',
+          provider: 'groq',
+          latencyMs: 3,
+        };
+      }
+      sawErrorLogRef = JSON.stringify(params.request.messages ?? []).includes('[ERROR LOG SAVED TO:');
+      return {
+        text: 'Recovered: the command exited 2, I read the temp log and tried an alternative.',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 60, outputTokens: 20, totalTokens: 80 },
+        model: 'stub-model',
+        provider: 'groq',
+        latencyMs: 3,
+      };
+    },
+    describeChain: () => [],
+  };
+  const failAgent = new Agent(config.roles.senior_engineer, {
+    company: config,
+    factory: failFactory as never,
+    runtime: { ...config.runtime, workspaceDir: workspace, maxToolRounds: 4 },
+    logger,
+    tools: registry,
+  });
+  const failRecord = await failAgent.invoke({ brief: 'Run node and recover from any failure.' });
+  check(
+    'non-zero command exit is returned to the loop (not fatal)',
+    failRecord.toolRounds === 1 && failRecord.tools[0]?.ok === false,
+    JSON.stringify(failRecord.tools),
+  );
+  const failLogPath = failRecord.errorLogPath;
+  const failLogText = failLogPath ? await readFile(failLogPath, 'utf8') : '';
+  check('failed command produced a temp error log path', typeof failLogPath === 'string' && failLogPath.length > 0, String(failLogPath));
+  check('temp error log exists on disk with exit detail', failLogText.includes('exit=2'), failLogText.slice(0, 120));
+  check('agent loop saw the error log path and continued', sawErrorLogRef && failRecord.output.includes('Recovered'), failRecord.output);
+
+  // A timed-out command must likewise be logged and returned to the loop.
+  let timeoutRound = 0;
+  const timeoutFactory = {
+    resolveChain: async () => {
+      timeoutRound += 1;
+      if (timeoutRound === 1) {
+        return {
+          text: '',
+          toolCalls: [
+            {
+              id: 't1',
+              name: 'run_command',
+              arguments: { command: 'node', args: ['-e', 'setTimeout(() => {}, 5000)'], timeout_ms: 1000 },
+            },
+          ],
+          finishReason: 'tool_calls',
+          usage: { inputTokens: 20, outputTokens: 5, totalTokens: 25 },
+          model: 'stub-model',
+          provider: 'groq',
+          latencyMs: 2,
+        };
+      }
+      return {
+        text: 'Recovered from the timeout and tried an alternative.',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 },
+        model: 'stub-model',
+        provider: 'groq',
+        latencyMs: 2,
+      };
+    },
+    describeChain: () => [],
+  };
+  const timeoutAgent = new Agent(config.roles.senior_engineer, {
+    company: config,
+    factory: timeoutFactory as never,
+    runtime: { ...config.runtime, workspaceDir: workspace, maxToolRounds: 4 },
+    logger,
+    tools: registry,
+  });
+  const timeoutRecord = await timeoutAgent.invoke({ brief: 'Run a command that times out, then recover.' });
+  const timeoutLogPath = timeoutRecord.errorLogPath;
+  const timeoutLogText = timeoutLogPath ? await readFile(timeoutLogPath, 'utf8') : '';
+  check('timed-out command is logged to a temp file', /TIMEOUT/i.test(timeoutLogText), timeoutLogText.slice(0, 160));
+  check(
+    'agent continues after a timeout',
+    timeoutRecord.tools[0]?.ok === false && timeoutRecord.output.includes('Recovered'),
+    timeoutRecord.output,
+  );
 
   process.stdout.write('\nSKILLS: discovery, frontmatter, and registry\n');
   const skillRoot = join(workspace, '.atma', 'skills');

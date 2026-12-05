@@ -47,11 +47,17 @@ export async function executeTool(
     const result = await tool.execute(args, ctx);
     return { ...result, toolCallId: callId };
   } catch (error) {
+    // A tool must never throw out of the executor. Normalize any thrown value
+    // into a failed ToolResult and keep the full stack trace in the content so
+    // it can be offloaded to a temp file by the agent's error-handling pipeline.
+    const message = error instanceof Error ? error.message : String(error);
+    const stack = error instanceof Error ? error.stack : undefined;
+    const content = stack ? `${message}\n\nSTACK TRACE:\n${stack}` : message;
     return {
       toolCallId: callId,
       name: tool.definition.name,
       ok: false,
-      content: `Tool crashed: ${error instanceof Error ? error.message : String(error)}`,
+      content,
     };
   }
 }

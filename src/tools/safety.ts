@@ -61,8 +61,8 @@ export const COMMAND_WHITELIST: Readonly<Record<string, CommandRule>> = {
   tsc: { purpose: 'type-check' },
   tsx: { purpose: 'run TypeScript directly' },
   git: {
-    purpose: 'version control status/diff/log only',
-    forbiddenArgs: ['push', 'reset', 'clean', 'checkout', 'rebase', 'filter-branch', 'gc'],
+    purpose: 'version control: status, diff, add, commit, checkout (branches only), remote (read-only), push (feature branches only)',
+    forbiddenArgs: ['--force', '-f', '--hard'],
   },
   ls: { purpose: 'list directory' },
   cat: { purpose: 'print a file' },
@@ -96,12 +96,16 @@ export interface CommandPolicyInput {
 
 /** Validates a command; returns a normalized argv or throws {@link SafetyError}. */
 export function validateCommand(input: CommandPolicyInput): { binary: string; args: string[] } {
-  const binary = input.command.trim().toLowerCase();
+  // Sanitize the binary name: take only the leading alphanumeric token so that
+  // any stray JSON/array remnants leaking from a malformed tool-call payload
+  // (e.g. "git],command:") are stripped, leaving just "git".
+  const binaryMatch = input.command.match(/^[a-zA-Z0-9_]+/);
+  const binary = binaryMatch ? binaryMatch[0].toLowerCase() : '';
 
-  if (binary.length === 0) throw new SafetyError('Empty command was rejected');
-  if (binary.includes('/') || binary.includes('\\')) {
+  if (input.command.includes('/') || input.command.includes('\\')) {
     throw new SafetyError(`Command "${input.command}" must be a bare binary name from the whitelist`);
   }
+  if (binary.length === 0) throw new SafetyError('Empty command was rejected');
 
   const rule = COMMAND_WHITELIST[binary];
   if (!rule) {
@@ -116,9 +120,23 @@ export function validateCommand(input: CommandPolicyInput): { binary: string; ar
     );
   }
 
-  const forbidden = rule.forbiddenArgs ?? [];
+  // Normalize arguments: trim whitespace and reject empty or malformed args.
+  // This prevents tool-call payload leakage (e.g. stray JSON/array syntax such
+  // as "],command:" from bleeding into command names or arguments).
+  const normalizedArgs: string[] = [];
   for (const arg of input.args) {
     if (typeof arg !== 'string') throw new SafetyError('All command arguments must be strings');
+    const trimmed = arg.trim();
+    if (trimmed.length === 0) throw new SafetyError('Empty command argument was rejected');
+    // Reject args that look like JSON/array remnants leaking from tool call payload.
+    if (/^[\[,\]\{\}:]/.test(trimmed) || /[,}\]\[]$/.test(trimmed)) {
+      throw new SafetyError(`Argument "${trimmed}" looks like malformed JSON/array remnant and was rejected`);
+    }
+    normalizedArgs.push(trimmed);
+  }
+
+  const forbidden = rule.forbiddenArgs ?? [];
+  for (const arg of normalizedArgs) {
     if (CONTROL_CHARS.some((ch) => arg.includes(ch))) {
       throw new SafetyError(`Argument ${JSON.stringify(arg)} contains control characters and was rejected`);
     }
@@ -127,16 +145,149 @@ export function validateCommand(input: CommandPolicyInput): { binary: string; ar
     }
   }
 
-  // Block `git commit` style writes beyond the allowlist of read-only subcommands.
+  // Git-specific policy: allow status/diff/log/branch plus controlled write
+  // operations (add, commit, push) on feature branches only.
   if (binary === 'git') {
-    const sub = input.args[0];
-    const readOnly = ['status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files'];
-    if (!sub || !readOnly.includes(sub)) {
-      throw new SafetyError(`git "${sub ?? ''}" is not permitted; allowed: ${readOnly.join(', ')}`);
+    const sub = normalizedArgs[0];
+
+    const allowedSubcommands = [
+      'status', 'diff', 'log', 'show', 'branch', 'rev-parse', 'ls-files',
+      'add', 'commit', 'checkout', 'remote', 'push',
+    ];
+
+    const destructiveSubcommands = [
+      'reset', 'clean', 'rebase', 'filter-branch', 'gc', 'rm', 'mv',
+    ];
+
+    // Block destructive subcommands entirely.
+    if (sub && destructiveSubcommands.includes(sub)) {
+      throw new SafetyError(`git "${sub}" is not permitted; destructive git operations are blocked`);
+    }
+
+    if (!sub || !allowedSubcommands.includes(sub)) {
+      throw new SafetyError(
+        `git "${sub ?? ''}" is not permitted; allowed: ${allowedSubcommands.join(', ')}`,
+      );
+    }
+
+    // Block destructive flags anywhere in args (belt and suspenders on top of
+    // rule.forbiddenArgs).
+    const destructiveFlags = ['--force', '-f', '--hard'];
+    for (const arg of normalizedArgs) {
+      if (destructiveFlags.includes(arg)) {
+        throw new SafetyError(`git flag "${arg}" is not permitted; destructive git flags are blocked`);
+      }
+    }
+
+    // Remote: allow read-only inspection only (-v, get-url <name>), block
+    // mutations (add, set-url, remove, rename, prune).
+    if (sub === 'remote') {
+      const remoteSub = normalizedArgs[1];
+      const readOnlyRemoteOps = ['-v', 'get-url', 'show'];
+      const mutatingRemoteOps = ['add', 'set-url', 'remove', 'rename', 'prune', 'set-head'];
+
+      if (!remoteSub) {
+        throw new SafetyError('git remote requires a subcommand (e.g. -v or get-url <name>)');
+      }
+
+      if (mutatingRemoteOps.includes(remoteSub)) {
+        throw new SafetyError(`git remote "${remoteSub}" is not permitted; remote mutations are blocked`);
+      }
+
+      if (!readOnlyRemoteOps.includes(remoteSub)) {
+        throw new SafetyError(
+          `git remote "${remoteSub}" is not permitted; only read-only remote operations are allowed: ${readOnlyRemoteOps.join(', ')}`,
+        );
+      }
+
+      // get-url <name> requires a remote name argument.
+      if (remoteSub === 'get-url' && (!normalizedArgs[2] || normalizedArgs[2].length === 0)) {
+        throw new SafetyError('git remote get-url requires a remote name argument');
+      }
+    }
+
+    // Push: never allow pushing directly to main / master. Push to a feature
+    // branch instead (git push -u origin <feature-branch>).
+    if (sub === 'push') {
+      const originIndex = normalizedArgs.indexOf('origin');
+      if (originIndex !== -1 && originIndex + 1 < normalizedArgs.length) {
+        const targetBranch = normalizedArgs[originIndex + 1]!;
+        if (targetBranch === 'main' || targetBranch === 'master') {
+          throw new SafetyError(
+            `git push to "${targetBranch}" is not permitted; push to a feature branch instead`,
+          );
+        }
+      }
+    }
+
+    // Commit: require -m / --message and enforce Conventional Commits format.
+    if (sub === 'commit') {
+      const messageFlagIndex = normalizedArgs.findIndex((a) => a === '-m' || a === '--message');
+      if (messageFlagIndex === -1 || messageFlagIndex + 1 >= normalizedArgs.length) {
+        throw new SafetyError('git commit requires a message via -m or --message');
+      }
+      const message = normalizedArgs[messageFlagIndex + 1]!;
+      const conventionalRe =
+        /^(feat|fix|refactor|chore|docs|test|style|perf|ci|build|revert)(\([a-z0-9-]+\))?: .+/;
+      if (!conventionalRe.test(message)) {
+        throw new SafetyError(
+          'git commit message must follow Conventional Commits format: ' +
+            '<type>(<scope>): <description>. Example: feat(auth): add login endpoint',
+        );
+      }
+    }
+
+    // Checkout: only allow creating/switching branches (git checkout -b <branch> or
+    // git checkout <branch>). Block file restoration, cwd checkout, and detached
+    // HEAD/checkout to commit hash or tag.
+    if (sub === 'checkout') {
+      const hasBFlag = normalizedArgs.includes('-b');
+
+      // Find the first non-flag argument after the subcommand (the target:
+      // branch name or pathspec). Skip args[0] which is the subcommand itself.
+      const targetIndex = normalizedArgs.slice(1).findIndex((a) => !a.startsWith('-'));
+      const target = targetIndex !== -1 ? normalizedArgs[targetIndex + 1] : undefined;
+
+      // `git checkout -- <file>` or `git checkout .` restores files — blocked.
+      const hasDashDash = normalizedArgs.includes('--');
+      if (hasDashDash || target === '.') {
+        throw new SafetyError(
+          'git checkout with pathspec (e.g. "-- <file>" or ".") is not permitted; ' +
+            'checkout branches only',
+        );
+      }
+
+      // Require a branch target.
+      if (!target) {
+        throw new SafetyError('git checkout requires a branch name');
+      }
+
+      // Block checkout to a commit hash (40 hex chars) or short hash (7+ hex).
+      const hashRe = /^[0-9a-f]{7,40}$/i;
+      if (hashRe.test(target)) {
+        throw new SafetyError(
+          `git checkout to commit hash "${target}" is not permitted; checkout branches only`,
+        );
+      }
+
+      // Branch name must be safe: lowercase, digits, hyphens, slashes only.
+      const branchName = hasBFlag ? target : target;
+      const safeBranchRe = /^(feat|fix|refactor|chore|docs|test|style|perf|ci|build|revert|agent)\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+      const simpleBranchRe = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\/[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+      if (!safeBranchRe.test(branchName) && !simpleBranchRe.test(branchName)) {
+        throw new SafetyError(
+          'branch name must be lowercase with digits, hyphens, or slashes only ' +
+            '(e.g. feat/login, fix/navbar, agent/readme). No spaces or special characters.',
+        );
+      }
+
+      // When not using -b, the target must be an existing branch. We cannot
+      // verify that here without a git call, so the executor will surface the
+      // error naturally if the branch does not exist.
     }
   }
 
-  return { binary, args: input.args };
+  return { binary, args: normalizedArgs };
 }
 
 /** Which whitelisted commands the model is told about (network-gated hidden). */

@@ -46,6 +46,8 @@ export interface OrchestratorOptions {
   factory?: ProviderFactory;
   /** Optional CLI hook: stream file mutations as soon as a tool applies them. */
   onFileChange?: (event: FileChangeEvent) => void;
+  /** Directory where error log files are written. */
+  errorLogsDir?: string;
 }
 
 export interface StageResult {
@@ -77,6 +79,8 @@ export interface RunReport {
   reportPath: string;
   /** Set when the last executed stage stopped on a pending human apply. */
   pendingApproval: PendingApproval | null;
+  /** Paths to temp files containing error logs from failed attempts. */
+  errorLogPaths: string[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -122,6 +126,7 @@ type InvokeAgent = (
   brief: string,
   context: string | undefined,
   signal: AbortSignal,
+  errorLogPaths?: string[],
 ) => Promise<AgentRunRecord>;
 
 type PushStage = (stage: StageResult) => Promise<void>;
@@ -133,6 +138,7 @@ export class Orchestrator {
   private readonly factory: ProviderFactory;
   private readonly tools: Map<string, Tool>;
   private readonly onFileChange: ((event: FileChangeEvent) => void) | undefined;
+  private readonly errorLogsDir: string | undefined;
 
   constructor(options: OrchestratorOptions) {
     this.config = options.config;
@@ -141,6 +147,7 @@ export class Orchestrator {
     this.factory = options.factory ?? new ProviderFactory(options.config);
     this.tools = options.tools ?? createToolRegistry(this.runtime.allowNetworkTools);
     this.onFileChange = options.onFileChange;
+    this.errorLogsDir = options.errorLogsDir;
   }
 
   /** Entry point: run the configured workflow for a task and return the report. */
@@ -185,12 +192,14 @@ export class Orchestrator {
         logger: this.logger,
         tools: this.tools,
         ...(this.onFileChange ? { onFileChange: this.onFileChange } : {}),
+        ...(this.errorLogsDir ? { errorLogsDir: this.errorLogsDir } : {}),
       });
 
       return agent.invoke({
         brief,
         ...(context ? { context } : {}),
         ...(appliedActions && appliedActions.length > 0 ? { appliedActions } : {}),
+        ...(errorLogPaths && errorLogPaths.length > 0 ? { errorLogPaths } : {}),
         signal,
         tokenBudget: tokenBudgetFor(role),
       });
@@ -218,12 +227,13 @@ export class Orchestrator {
     const onExternalAbort = (): void => controller.abort();
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
+    const errorLogPaths: string[] = [];
     let finalReport = '';
     try {
       finalReport =
         this.config.mode === 'single'
-          ? await this.runSingle(task, controller.signal, invokeAgent, pushStage, priorContext)
-          : await this.runMulti(task, controller.signal, invokeAgent, pushStage, stages, incidents, priorContext);
+          ? await this.runSingle(task, controller.signal, invokeAgent, pushStage, priorContext, errorLogPaths)
+          : await this.runMulti(task, controller.signal, invokeAgent, pushStage, stages, incidents, priorContext, errorLogPaths);
     } catch (error) {
       // Partial run: keep what we have, report the failure honestly.
       const incident = describeFailure('orchestrator', error);
@@ -278,6 +288,7 @@ export class Orchestrator {
       artifactsDir,
       reportPath,
       pendingApproval,
+      errorLogPaths,
     };
 
     await writeFile(reportPath, renderReport(report), 'utf8');
@@ -297,20 +308,95 @@ export class Orchestrator {
     invoke: InvokeAgent,
     push: PushStage,
     priorContext?: string,
+    errorLogPaths: string[] = [],
   ): Promise<string> {
     const roleId = this.config.singleAgent;
     const role = this.requireRole(roleId);
-    const record = await invoke(roleId, this.singleBrief(task, priorContext), undefined, signal);
+    const maxRetries = this.runtime.maxTaskRetries ?? 3;
 
-    // Agent can explicitly abort when it knows it cannot continue.
-    const status = parseTaskStatus(record.output);
-    if (status === 'aborted') {
-      record.finishReason = 'aborted';
-      this.logger.info(`${roleId} aborted the task`);
+    let record: AgentRunRecord | null = null;
+    let attempts = 0;
+
+    while (attempts <= maxRetries) {
+      attempts += 1;
+
+      const brief = errorLogPaths.length > 0
+        ? `${this.singleBrief(task, priorContext)}\n\n## RETRY ATTEMPT ${attempts}/${maxRetries + 1}\nPrevious attempts failed. Error log files from previous attempts:\n${errorLogPaths.map((p) => `- ${p}`).join('\n')}\nRead each file to understand what went wrong and fix the issues.`
+        : this.singleBrief(task, priorContext);
+
+      try {
+        record = await invoke(roleId, brief, undefined, signal, errorLogPaths);
+      } catch (error) {
+        const incident = describeFailure(roleId, error);
+        // Persist every thrown attempt to a temp log and feed its path into the
+        // next retry so the agent can read the root cause instead of the task
+        // dying silently.
+        const logPath = await this.writeOrchestratorErrorLog(roleId, String(error));
+        if (logPath) errorLogPaths.push(logPath);
+        this.logger.warn(
+          `${roleId} attempt ${attempts} failed: ${incident}${logPath ? ` (log: ${logPath})` : ''}`,
+        );
+        if (attempts > maxRetries) {
+          break;
+        }
+        continue;
+      }
+
+      // Agent can explicitly abort when it knows it cannot continue.
+      const status = parseTaskStatus(record.output);
+      if (status === 'aborted') {
+        record.finishReason = 'aborted';
+        this.logger.info(`${roleId} aborted the task`);
+        await push({ role: roleId, title: role.title, record });
+        return record.output;
+      }
+
+      // If successful, push and return.
+      if (record.finishReason !== 'error') {
+        await push({ role: roleId, title: role.title, record });
+        return record.output;
+      }
+
+      // Record has error finishReason - collect error log path and retry.
+      if (record.errorLogPath) {
+        errorLogPaths.push(record.errorLogPath);
+      }
+      this.logger.warn(`${roleId} attempt ${attempts} finished with error; retrying...`);
+
+      if (attempts > maxRetries) {
+        break;
+      }
     }
 
-    await push({ role: roleId, title: role.title, record });
-    return record.output;
+    // All retries exhausted - push the last record (or empty if none)
+    if (record) {
+      await push({ role: roleId, title: role.title, record });
+    } else {
+      await push({
+        role: roleId,
+        title: role.title,
+        record: emptyRecord(roleId, this.config),
+        skipped: `Failed after ${maxRetries + 1} attempts`,
+      });
+    }
+    return record?.output ?? '';
+  }
+
+  /** Write an orchestrator-level error (e.g. invoke threw) to a temp file; returns its path. */
+  private async writeOrchestratorErrorLog(roleId: RoleId, error: string): Promise<string | null> {
+    try {
+      const { mkdtemp, writeFile } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const dir = await mkdtemp(join(tmpdir(), 'atma-orchestrator-errors-'));
+      const fileName = `${roleId}-${Date.now()}.log`;
+      const filePath = join(dir, fileName);
+      await writeFile(filePath, error, 'utf8');
+      return filePath;
+    } catch {
+      // Best effort; if we can't write the log, just skip.
+      return null;
+    }
   }
 
   private async runMulti(
@@ -321,9 +407,11 @@ export class Orchestrator {
     stages: StageResult[],
     incidents: string[],
     priorContext?: string,
+    errorLogPaths: string[] = [],
   ): Promise<string> {
     let plan: CeoPlan | null = null;
     let firstOutput = '';
+    const maxRetries = this.runtime.maxTaskRetries ?? 3;
 
     for (const [index, roleId] of this.config.workflowOrder.entries()) {
       const role = this.config.roles[roleId];
@@ -342,45 +430,90 @@ export class Orchestrator {
         continue;
       }
 
-      const brief = this.multiBrief(roleId, index, task, plan, stages, priorContext);
-      const context = index === 0 ? undefined : this.collectContext(stages, role);
+      let record: AgentRunRecord | null = null;
+      let stageAttempts = 0;
 
-      let record: AgentRunRecord;
-      try {
-        record = await invoke(roleId, brief, context, signal);
-      } catch (error) {
-        const incident = describeFailure(roleId, error);
-        incidents.push(incident);
-        this.logger.warn(incident);
-        stages.push({
-          role: roleId,
-          title: role.title,
-          record: emptyRecord(roleId, this.config),
-          skipped: incident,
-        });
-        continue;
+      while (stageAttempts <= maxRetries) {
+        stageAttempts += 1;
+
+        const retrySection =
+          errorLogPaths.length > 0
+            ? `\n\n## RETRY ATTEMPT ${stageAttempts}/${maxRetries + 1}\nPrevious attempts for this stage failed. Error log files:\n${errorLogPaths.map((p) => `- ${p}`).join('\n')}\nRead each file to understand what went wrong and fix the issues.`
+            : '';
+
+        const brief = this.multiBrief(roleId, index, task, plan, stages, priorContext) + retrySection;
+        const context = index === 0 ? undefined : this.collectContext(stages, role);
+
+        try {
+          record = await invoke(roleId, brief, context, signal, errorLogPaths);
+        } catch (error) {
+          const incident = describeFailure(roleId, error);
+          // Persist the thrown attempt and make the log path available to the
+          // next retry instead of aborting the stage silently.
+          const logPath = await this.writeOrchestratorErrorLog(roleId, String(error));
+          if (logPath) errorLogPaths.push(logPath);
+          incidents.push(logPath ? `${incident} (log: ${logPath})` : incident);
+          this.logger.warn(
+            `${roleId} attempt ${stageAttempts} threw: ${incident}${logPath ? ` (log: ${logPath})` : ''}`,
+          );
+          if (stageAttempts > maxRetries) {
+            stages.push({
+              role: roleId,
+              title: role.title,
+              record: emptyRecord(roleId, this.config),
+              skipped: `Failed after ${maxRetries + 1} attempts: ${incident}${logPath ? ` (log: ${logPath})` : ''}`,
+            });
+            break;
+          }
+          continue;
+        }
+
+        // Agent can explicitly abort when it knows it cannot continue.
+        const status = parseTaskStatus(record.output);
+        if (status === 'aborted') {
+          record.finishReason = 'aborted';
+          this.logger.info(`${roleId} aborted the task`);
+        }
+
+        await push({ role: roleId, title: role.title, record });
+
+        // A blocked side effect pauses the whole pipeline.
+        if (record.pendingApproval) {
+          this.logger.info(`${roleId} stopped on a pending human action; pausing pipeline`);
+          return record.output;
+        }
+
+        if (status === 'aborted') {
+          this.logger.info(`Pipeline stopped because ${roleId} aborted the task`);
+          return record.output;
+        }
+
+        // If successful, proceed to next stage.
+        if (record.finishReason !== 'error') {
+          if (record.errorLogPath) {
+            errorLogPaths.push(record.errorLogPath);
+          }
+          break;
+        }
+
+        // Record has error finishReason - collect error log path and retry.
+        if (record.errorLogPath) {
+          errorLogPaths.push(record.errorLogPath);
+        }
+        this.logger.warn(`${roleId} attempt ${stageAttempts} finished with error; retrying...`);
+
+        if (stageAttempts > maxRetries) {
+          stages.push({
+            role: roleId,
+            title: role.title,
+            record,
+            skipped: `Failed after ${maxRetries + 1} attempts`,
+          });
+          break;
+        }
       }
 
-      await push({ role: roleId, title: role.title, record });
-
-      // Agent can explicitly abort when it knows it cannot continue.
-      const status = parseTaskStatus(record.output);
-      if (status === 'aborted') {
-        record.finishReason = 'aborted';
-        this.logger.info(`${roleId} aborted the task`);
-      }
-
-      // A blocked side effect pauses the whole pipeline: continuing would let
-      // later stages report success while the real action is still unapplied.
-      if (record.pendingApproval) {
-        this.logger.info(`${roleId} stopped on a pending human action; pausing pipeline`);
-        return record.output;
-      }
-
-      if (status === 'aborted') {
-        this.logger.info(`Pipeline stopped because ${roleId} aborted the task`);
-        return record.output;
-      }
+      if (!record) continue;
 
       if (index === 0) {
         firstOutput = record.output;
@@ -390,25 +523,53 @@ export class Orchestrator {
           return firstOutput;
         }
       }
+
+      if (record.finishReason === 'aborted' || record.finishReason === 'error') {
+        this.logger.info(`Pipeline stopping because ${roleId} finished with ${record.finishReason}`);
+        return record.output;
+      }
     }
 
     const finalId = this.config.finalAgent;
     if (finalId) {
       const finalRole = this.config.roles[finalId];
       if (finalRole && finalRole.enabled !== false) {
-        try {
-          const record = await invoke(
-            finalId,
-            this.finalBrief(finalRole),
-            this.collectContext(stages, finalRole),
-            signal,
-          );
-          await push({ role: finalId, title: `${finalRole.title} (final)`, record });
-          return record.output;
-        } catch (error) {
-          const incident = describeFailure(finalId, error);
-          incidents.push(incident);
-          this.logger.warn(incident);
+        let finalRecord: AgentRunRecord | null = null;
+        let finalAttempts = 0;
+
+        while (finalAttempts <= maxRetries) {
+          finalAttempts += 1;
+          const retrySection =
+            errorLogPaths.length > 0
+              ? `\n\n## RETRY ATTEMPT ${finalAttempts}/${maxRetries + 1}\nPrevious attempts failed. Error logs:\n${errorLogPaths.map((p) => `- ${p}`).join('\n')}`
+              : '';
+
+          try {
+            finalRecord = await invoke(
+              finalId,
+              this.finalBrief(finalRole) + retrySection,
+              this.collectContext(stages, finalRole),
+              signal,
+              errorLogPaths,
+            );
+            break;
+          } catch (error) {
+            const incident = describeFailure(finalId, error);
+            // Persist the final-agent failure to a temp log and pass its path to
+            // the next retry so it can be evaluated rather than lost.
+            const logPath = await this.writeOrchestratorErrorLog(finalId, String(error));
+            if (logPath) errorLogPaths.push(logPath);
+            incidents.push(logPath ? `${incident} (log: ${logPath})` : incident);
+            this.logger.warn(
+              `${finalId} final attempt ${finalAttempts} threw: ${incident}${logPath ? ` (log: ${logPath})` : ''}`,
+            );
+            if (finalAttempts > maxRetries) break;
+          }
+        }
+
+        if (finalRecord) {
+          await push({ role: finalId, title: `${finalRole.title} (final)`, record: finalRecord });
+          return finalRecord.output;
         }
       }
     }

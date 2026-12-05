@@ -309,6 +309,10 @@ export interface RuntimeConfig {
   maxToolRounds: number;
   /** Hard cap on agent invocations per orchestration to avoid runaway spend. */
   maxAgentCallsPerRun: number;
+  /** Max retries for a failed task before giving up. */
+  maxTaskRetries: number;
+  /** Directory where error log files are written. */
+  errorLogsDir?: string;
   logLevel: 'debug' | 'info' | 'warn' | 'error' | 'silent';
   workspaceDir: string;
   runsDir: string;

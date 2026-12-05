@@ -11,6 +11,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { loadCompanyConfig } from '../config/company.config.js';
@@ -21,6 +22,7 @@ import { quickAnswer } from '../core/quick-answer.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
 import { Logger } from '../utils/logger.js';
 import { createToolRegistry, executeTool } from '../tools/index.js';
+import { classifyCommandResult } from '../tools/command.tool.js';
 import { resolveInsideWorkspace } from '../tools/safety.js';
 import { configCommand, configMenu } from './config.command.js';
 import { renderSkillsHelp, skillsCommand } from './skills.command.js';
@@ -158,10 +160,17 @@ async function startCommand(rawArgs: string[]): Promise<void> {
   await mkdir(config.runtime.workspaceDir, { recursive: true });
   await mkdir(config.runtime.runsDir, { recursive: true });
 
+  // Create error logs directory for failed task error logs.
+  const errorLogsDir = config.runtime.errorLogsDir
+    ? config.runtime.errorLogsDir
+    : join(config.runtime.runsDir, 'error-logs');
+  await mkdir(errorLogsDir, { recursive: true });
+
   const orchestrator = new Orchestrator({
     config,
     logger,
     onFileChange: streamFileChange,
+    errorLogsDir,
   });
 
   if (inlineTask.length > 0) {
@@ -267,58 +276,148 @@ interface ApplyResult {
   error?: string;
 }
 
+/** Lets the REPL pause its readline prompt while a long action runs. */
+interface InputControl {
+  pause(): void;
+  resume(): void;
+}
+
+/**
+ * Persist a failed manual apply to a temp file so the resume loop can hand the
+ * agent a path to inspect, instead of losing the detail in the UI. Best effort:
+ * returns null if the write fails, in which case the inline error still flows.
+ */
+async function writeApplyErrorLog(
+  pending: PendingApproval,
+  error: string,
+  elapsedMs: number,
+): Promise<string | null> {
+  try {
+    const dir = join(tmpdir(), 'atma-apply-errors');
+    await mkdir(dir, { recursive: true });
+    const safeTool = pending.tool.replace(/[^a-z0-9_-]/gi, '_');
+    const filePath = join(dir, `${safeTool}-${randomUUID()}.log`);
+    const body = [
+      '# Manual apply failure',
+      `time: ${new Date().toISOString()}`,
+      `agent: ${pending.agentId}`,
+      `tool: ${pending.tool}`,
+      `elapsed_ms: ${elapsedMs}`,
+      `args: ${JSON.stringify(pending.args).slice(0, 2_000)}`,
+      '',
+      '## error',
+      error,
+      '',
+    ].join('\n');
+    await writeFile(filePath, body, 'utf8');
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
 async function applyPendingAction(
   pending: PendingApproval,
   config: CompanyConfig,
   tools: ReturnType<typeof createToolRegistry>,
+  inputControl?: InputControl,
 ): Promise<ApplyResult> {
-  const tool = tools.get(pending.tool as ToolName);
-  if (!tool) {
-    const message = `The pending tool "${pending.tool}" is not available in the current tool registry.`;
-    stdout.write(
-      `${box('APPLY FAILED', [message, 'Check the agent tool configuration.'], { tone: 'red' })}\n`,
-    );
-    return { ok: false, error: message };
-  }
-
-  const controller = new AbortController();
-  let diff = '';
-  const ctx: ToolContext = {
-    workspaceDir: config.runtime.workspaceDir,
-    signal: controller.signal,
-    log: () => {},
-    onFileChange: (change) => {
-      diff = renderFileChange({ role: pending.agentId, change });
-    },
-  };
-
-  stdout.write(
-    `${box('APPLYING ACTION', [
-      `${paint('agent', 'dim')}  ${pending.agentId}`,
-      `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
-    ], { tone: 'cyan' })}\n`,
-  );
-  const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
-  if (preview) stdout.write(`${preview}\n`);
-
+  // Stop the interactive prompt from accepting/echoing input while the command
+  // runs, so the "you ›" prompt cannot appear or stack mid-execution.
+  inputControl?.pause();
+  const startedAt = Date.now();
+  let heartbeat: NodeJS.Timeout | undefined;
   try {
-    const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
+    const tool = tools.get(pending.tool as ToolName);
+    if (!tool) {
+      const message = `The pending tool "${pending.tool}" is not available in the current tool registry.`;
+      const logPath = await writeApplyErrorLog(pending, message, Date.now() - startedAt);
+      const error = logPath ? `[ERROR LOG SAVED TO: ${logPath}]\n${message}` : message;
+      stdout.write(
+        `${box('APPLY FAILED', [
+          message,
+          ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
+          'Check the agent tool configuration.',
+        ], { tone: 'red' })}\n`,
+      );
+      return { ok: false, error };
+    }
+
+    const controller = new AbortController();
+    let diff = '';
+    const ctx: ToolContext = {
+      workspaceDir: config.runtime.workspaceDir,
+      signal: controller.signal,
+      log: () => {},
+      onFileChange: (change) => {
+        diff = renderFileChange({ role: pending.agentId, change });
+      },
+    };
+
     stdout.write(
-      `${box(result.ok ? 'APPLIED' : 'APPLY FAILED', [
-        result.ok
-          ? `${paint('OK', 'bold', 'brightGreen')} action completed successfully`
-          : `${paint('ERR', 'bold', 'brightRed')} ${result.content}`,
-        ...(result.ok ? [] : ['The action was not applied. The agent will evaluate and adapt.']),
-      ], { tone: result.ok ? 'brightGreen' : 'red' })}\n`,
+      `${box('APPLYING ACTION', [
+        `${paint('agent', 'dim')}  ${pending.agentId}`,
+        `${paint('action', 'dim')} ${summarizeAction(pending.tool, pending.args)}`,
+        '',
+        paint('Running now — the input prompt is paused until it finishes.', 'dim'),
+      ], { tone: 'cyan' })}\n`,
+    );
+    const preview = await renderPendingPreview(pending, config.runtime.workspaceDir);
+    if (preview) stdout.write(`${preview}\n`);
+
+    // Heartbeat so a long command never looks frozen while input is paused.
+    if (pending.tool === 'run_command') {
+      heartbeat = setInterval(() => {
+        const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        stdout.write(`${paint(`… still running (${seconds}s)`, 'dim')}\n`);
+      }, 5_000);
+      heartbeat.unref();
+    }
+
+    const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
+    const elapsedMs = Date.now() - startedAt;
+    const outcome = classifyCommandResult(result);
+    // Always close the APPLYING ACTION block with an explicit, distinct status
+    // and, on failure, persist the details to a temp log the agent can read.
+    const title = result.ok ? 'APPLIED' : outcome === 'timeout' ? 'APPLY TIMEOUT' : 'APPLY FAILED';
+    let detail: string;
+    let error = result.content;
+    let logPath: string | null = null;
+    if (result.ok) {
+      detail = `${paint('OK', 'bold', 'brightGreen')} action completed in ${elapsedMs}ms`;
+    } else {
+      logPath = await writeApplyErrorLog(pending, result.content, elapsedMs);
+      if (logPath) error = `[ERROR LOG SAVED TO: ${logPath}]\n${result.content}`;
+      const label =
+        outcome === 'timeout'
+          ? `${paint('TIMEOUT', 'bold', 'yellow')} command hit its time limit and was stopped after ${elapsedMs}ms\n${result.content}`
+          : `${paint('ERR', 'bold', 'brightRed')} ${result.content}`;
+      detail = logPath ? `${label}\n${paint(`full error log: ${logPath}`, 'dim')}` : label;
+    }
+    stdout.write(
+      `${box(title, [
+        detail,
+        ...(result.ok ? [] : ['The agent will evaluate the error and try an alternative.']),
+      ], { tone: result.ok ? 'brightGreen' : outcome === 'timeout' ? 'yellow' : 'red' })}\n`,
     );
     if (diff) stdout.write(`${diff}\n`);
-    return result.ok ? { ok: true } : { ok: false, error: result.content };
+    return result.ok ? { ok: true } : { ok: false, error };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const elapsedMs = Date.now() - startedAt;
+    const logPath = await writeApplyErrorLog(pending, message, elapsedMs);
+    const full = logPath ? `[ERROR LOG SAVED TO: ${logPath}]\n${message}` : message;
     stdout.write(
-      `${box('APPLY FAILED', [message, 'The agent will evaluate and adapt.'], { tone: 'red' })}\n`,
+      `${box('APPLY FAILED', [
+        message,
+        ...(logPath ? [paint(`full error log: ${logPath}`, 'dim')] : []),
+        'The agent will evaluate and adapt.',
+      ], { tone: 'red' })}\n`,
     );
-    return { ok: false, error: message };
+    return { ok: false, error: full };
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    inputControl?.resume();
   }
 }
 
@@ -425,7 +524,19 @@ async function runTask(
 async function repl(configPath: string, logger: Logger): Promise<void> {
   let config = loadCompanyConfig();
   let factory = new ProviderFactory(config);
-  let orchestrator = new Orchestrator({ config, logger, onFileChange: streamFileChange });
+
+  // Create error logs directory for failed task error logs.
+  const errorLogsDir = config.runtime.errorLogsDir
+    ? config.runtime.errorLogsDir
+    : join(config.runtime.runsDir, 'error-logs');
+  await mkdir(errorLogsDir, { recursive: true });
+
+  let orchestrator = new Orchestrator({
+    config,
+    logger,
+    onFileChange: streamFileChange,
+    errorLogsDir,
+  });
 
   // Conversation context carried across tasks inside one REPL chat session.
   let sessionContext = '';
@@ -452,7 +563,12 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
   const refresh = (): void => {
     config = loadCompanyConfig();
     factory = new ProviderFactory(config);
-    orchestrator = new Orchestrator({ config, logger, onFileChange: streamFileChange });
+    orchestrator = new Orchestrator({
+      config,
+      logger,
+      onFileChange: streamFileChange,
+      errorLogsDir,
+    });
     tools = createToolRegistry(config.runtime.allowNetworkTools);
   };
 
@@ -462,6 +578,25 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     terminal: Boolean(stdout.isTTY),
     completer: (line: string) => completeSlash(line),
   });
+
+  // Pause/resume the interactive prompt around long-running actions so the
+  // "you ›" prompt is never shown while a command is still executing.
+  const inputControl: InputControl = {
+    pause: () => {
+      try {
+        rl.pause();
+      } catch {
+        /* interface already closed */
+      }
+    },
+    resume: () => {
+      try {
+        rl.resume();
+      } catch {
+        /* interface already closed */
+      }
+    },
+  };
 
   await mkdir(sessionMemoryDir, { recursive: true });
   await writeFile(sessionMemoryPath, `# Atma chat session ${sessionId}\n\nStarted: ${new Date().toISOString()}\n`, 'utf8');
@@ -674,7 +809,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
           stdout.write(`${paint('PENDING', 'bold', 'yellow')} use /apply when ready\n\n`);
           return null;
         }
-        const result = await applyPendingAction(next, config, tools);
+        const result = await applyPendingAction(next, config, tools, inputControl);
         if (!result.ok) {
           // Apply failed: recurse so the agent can adapt with the error in context.
           const nextReport = await resumeOriginalTask(
@@ -870,7 +1005,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         }
 
         const pending = pendingApproval;
-        const result = await applyPendingAction(pending, config, tools);
+        const result = await applyPendingAction(pending, config, tools, inputControl);
         if (result.ok) {
           markApplied(pending);
           pendingApproval = null;
@@ -964,14 +1099,29 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       }
 
       const combinedPrior = [sessionContext, taskHistorySummary()].filter(Boolean).join('\n\n---\n\n');
-      const report = await runTask(orchestrator, config, configPath, input, true, {
-        force,
-        priorContext: combinedPrior || undefined,
-      });
+      // Pause the prompt for the whole agent run so input is not echoed or
+      // queued while commands are executing.
+      inputControl.pause();
+      let report: RunReport | null;
+      try {
+        report = await runTask(orchestrator, config, configPath, input, true, {
+          force,
+          priorContext: combinedPrior || undefined,
+        });
+      } finally {
+        inputControl.resume();
+      }
 
       // Record the outcome so the user can review it via /history and later
       // agents can see which earlier tasks failed and why.
       recordTaskOutcome(input, report);
+
+      // Show error log paths so the user can inspect them if needed.
+      if (report?.errorLogPaths && report.errorLogPaths.length > 0) {
+        stdout.write(
+          `\n${paint('ERROR LOGS', 'bold', 'brightRed')} ${paint('(saved to temp files)', 'dim')}\n${report.errorLogPaths.map((p) => `  ${p}`).join('\n')}\n`,
+        );
+      }
 
       if (report?.pendingApproval) {
         const pending = report.pendingApproval;
@@ -1003,7 +1153,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         )).trim().toLowerCase();
 
         if (answer === 'y' || answer === 'yes' || answer === 'a' || answer === 'auto') {
-          const result = await applyPendingAction(pending, config, tools);
+          const result = await applyPendingAction(pending, config, tools, inputControl);
           if (result.ok) {
             markApplied(pending);
             pendingApproval = null;
