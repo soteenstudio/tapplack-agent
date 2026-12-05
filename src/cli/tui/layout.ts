@@ -450,8 +450,8 @@ function renderInput(state: TuiState, width: number): { line: string; cursorCol:
   const visible = value.slice(start, start + available);
   const prefix = start > 0 ? paint('…', 'dim') : '';
 
-  if (!state.prompting) {
-    // In CONFIG view the input bar always shows idle status; no live typing.
+  // In CONFIG view the input bar always shows idle status; no live typing.
+  if (!state.prompting || state.view === 'config') {
     const status = state.execution.active
       ? paint('running — Ctrl+C to abort', 'dim')
       : paint('(idle)', 'dim');
