@@ -279,6 +279,14 @@ export class TuiSession {
   }
 
   setView(view: ViewId): void {
+    // Always reset input/prompting state when switching views so there's no
+    // typing residue or stray caret when entering MAIN or any other view.
+    // Config editing state is started separately by startConfigEdit(), not here.
+    this.store.setConfigEditing(false);
+    this.store.setPrompting(false);
+    this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
+    this.inputLine.reset();
+
     this.store.setView(view);
     if (view === 'config') this.loadConfig();
     if (this.enabledFlag) this.renderNow();
@@ -579,6 +587,7 @@ export class TuiSession {
       const submitted = this.inputLine.value;
       this.saveConfigField(this.store.state.configEditKey, submitted);
       this.store.setConfigEditing(false);
+      this.store.setPrompting(false);
       this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
       this.renderNow();
       return;
