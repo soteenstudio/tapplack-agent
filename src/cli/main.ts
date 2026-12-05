@@ -1092,15 +1092,12 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
       if (input === '/config') {
         try {
-          // Interactive config uses readline, which conflicts with the full-screen
-          // TUI's raw stdin ownership. Fall back to a hint when the TUI is active.
-          if (rl === undefined) {
-            writeOut(
-              `${paint('hint', 'dim')} Interactive config is not available in full-screen TUI mode.\n` +
-                `Edit ${paint(getTapplackConfigPath(), 'bold')} directly, or run with piped stdin (non-TTY) for ${paint('tapplack config', 'bold')}.\n\n`,
-            );
+          // Open the TUI CONFIG tab when the full-screen TUI is active.
+          if (activeTui?.enabled) {
+            activeTui.setView('config');
             continue;
           }
+          // Non-TTY: fall back to interactive readline config menu.
           await configMenu(rl);
           refresh();
         } catch (error) {

@@ -14,11 +14,11 @@ import { stripAnsi } from '../../ui/theme.js';
  */
 export type TuiLogLevel = 'debug' | 'info' | 'warn' | 'error' | 'success';
 
-export type ViewId = 'main' | 'execution' | 'approval' | 'logs' | 'menu';
+export type ViewId = 'main' | 'execution' | 'approval' | 'logs' | 'menu' | 'config';
 export type ExecPhase = 'idle' | 'running' | 'done' | 'failed' | 'timeout';
 
 /** Canonical page order for Tab / number-key navigation. */
-export const VIEW_ORDER: readonly ViewId[] = ['main', 'execution', 'approval', 'logs', 'menu'];
+export const VIEW_ORDER: readonly ViewId[] = ['main', 'execution', 'approval', 'logs', 'menu', 'config'];
 
 export const VIEW_TITLES: Record<ViewId, string> = {
   main: 'MAIN',
@@ -26,6 +26,7 @@ export const VIEW_TITLES: Record<ViewId, string> = {
   approval: 'APPROVAL',
   logs: 'LOGS',
   menu: 'MENU',
+  config: 'CONFIG',
 };
 
 export interface LogEntry {
@@ -104,6 +105,13 @@ export interface TuiState {
   notice?: string;
   /** When false, events do not move the active view automatically. */
   autoView: boolean;
+  /** Config editor state (CONFIG view). */
+  configSection: 'providers' | 'agents' | 'runtime';
+  configIndex: number;
+  configEditing: boolean;
+  configEditKey?: string;
+  /** Display lines for the CONFIG view (populated by the session). */
+  configLines: string[];
 }
 
 export interface ViewStoreOptions {
@@ -146,6 +154,10 @@ export class ViewStore {
       logScroll: 0,
       menuIndex: 0,
       autoView: options.autoView ?? true,
+      configSection: 'providers',
+      configIndex: 0,
+      configEditing: false,
+      configLines: [],
     };
   }
 
@@ -302,5 +314,38 @@ export class ViewStore {
 
   setAutoView(enabled: boolean): void {
     this.stateValue.autoView = enabled;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Config editor                                                              */
+  /* -------------------------------------------------------------------------- */
+
+  setConfigSection(section: 'providers' | 'agents' | 'runtime'): void {
+    this.stateValue.configSection = section;
+    this.stateValue.configIndex = 0;
+  }
+
+  moveConfigIndex(delta: number): void {
+    const size = this.configItemCount();
+    const next = Math.max(0, Math.min(size - 1, this.stateValue.configIndex + delta));
+    this.stateValue.configIndex = next;
+  }
+
+  configItemCount(): number {
+    return this.stateValue.configSection === 'providers'
+      ? 3
+      : this.stateValue.configSection === 'agents'
+        ? 3
+        : 4;
+  }
+
+  setConfigEditing(editing: boolean, key?: string): void {
+    this.stateValue.configEditing = editing;
+    this.stateValue.configEditKey = key;
+  }
+
+  setConfigLines(lines: string[]): void {
+    this.stateValue.configLines = lines;
+    this.stateValue.configIndex = Math.max(0, Math.min(this.stateValue.configIndex, lines.length - 1));
   }
 }

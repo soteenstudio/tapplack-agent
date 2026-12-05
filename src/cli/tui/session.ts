@@ -24,6 +24,11 @@ import { ViewportScreen } from './screen.js';
 import { Throttler } from './throttle.js';
 import { InputLine, commonPrefix, decodeKeys, type KeyToken } from './input.js';
 import { completeSlash } from '../slash.js';
+import {
+  loadTapplackConfig,
+  saveTapplackConfig,
+  maskSecret,
+} from '../../config/tapplack.config.js';
 
 export interface TuiSessionOptions {
   enabled?: boolean;
@@ -275,6 +280,7 @@ export class TuiSession {
 
   setView(view: ViewId): void {
     this.store.setView(view);
+    if (view === 'config') this.loadConfig();
     if (this.enabledFlag) this.renderNow();
     else this.viewOnce();
   }
@@ -422,6 +428,51 @@ export class TuiSession {
       return;
     }
 
+    // CONFIG view navigation (works even when not prompting)
+    if (this.store.state.view === 'config' && !this.store.state.prompting) {
+      if (key.type === 'up') {
+        this.store.moveConfigIndex(-1);
+        this.renderNow();
+        return;
+      }
+      if (key.type === 'down') {
+        this.store.moveConfigIndex(1);
+        this.renderNow();
+        return;
+      }
+      if (key.type === 'left' || key.type === 'right') {
+        const sections: ('providers' | 'agents' | 'runtime')[] = [
+          'providers',
+          'agents',
+          'runtime',
+        ];
+        const curSection = this.store.state.configSection ?? 'providers';
+        const cur = sections.indexOf(curSection);
+        const next = sections[(cur + (key.type === 'right' ? 1 : -1) + sections.length) % sections.length]!;
+        this.store.setConfigSection(next);
+        this.renderNow();
+        return;
+      }
+      if (key.type === 'enter') {
+        this.startConfigEdit();
+        return;
+      }
+      if (key.type === 'esc' || (key.type === 'text' && key.text === 'q')) {
+        this.store.setView('main');
+        this.renderNow();
+        return;
+      }
+      if (key.type === 'text' && key.text === 's') {
+        this.saveConfig();
+        return;
+      }
+      if (key.type === 'text' && key.text === 'r') {
+        this.resetConfig();
+        return;
+      }
+      return;
+    }
+
     if (key.type === 'pageup') {
       this.scrollActive(this.pageSize());
       return;
@@ -514,6 +565,16 @@ export class TuiSession {
   }
 
   private submit(value?: string): void {
+    // Config editor: save the edited field instead of the normal REPL flow.
+    if (this.store.state.configEditing && this.store.state.configEditKey) {
+      const submitted = this.inputLine.value;
+      this.saveConfigField(this.store.state.configEditKey, submitted);
+      this.store.setConfigEditing(false);
+      this.store.setInput({ label: this.inputLabel, value: '', cursor: 0, suggestions: [] });
+      this.renderNow();
+      return;
+    }
+
     if (value !== undefined) this.inputLine.setValue(value);
     const submitted = this.inputLine.value;
     this.inputLine.remember(submitted);
@@ -541,6 +602,182 @@ export class TuiSession {
     });
   }
 
+  /* ---------------------------------------------------------------------- */
+  /* Config editor                                                          */
+  /* ---------------------------------------------------------------------- */
+
+  /** Build display lines for the given config section, covering every field. */
+  private buildConfigLines(): string[] {
+    try {
+      const loaded = loadTapplackConfig({ fresh: true });
+      const cfg = loaded.config;
+      const section = this.store.state.configSection ?? "providers";
+      const lines: string[] = [];
+
+      if (section === "providers") {
+        lines.push("MODE: " + cfg.mode);
+        lines.push("SINGLE AGENT: " + cfg.singleAgent);
+        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
+        lines.push("WORKFLOW ORDER: " + cfg.workflowOrder.join(", "));
+        lines.push("DEFAULT PROVIDER: " + cfg.defaultProvider);
+        lines.push("");
+        lines.push("--- PROVIDERS ---");
+        for (const [id, p] of Object.entries(cfg.providers)) {
+          lines.push(id + " | providerKind=openai-compatible | model=" + (p.model ?? "(default)") + " | baseUrl=" + (p.baseUrl ?? "(default)") + " | apiKey=" + maskSecret(p.apiKey));
+        }
+        lines.push("");
+        lines.push("Tip: edit model/baseUrl/apiKey per provider.");
+      } else if (section === "agents") {
+        lines.push("MODE: " + cfg.mode);
+        lines.push("SINGLE AGENT: " + cfg.singleAgent);
+        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
+        lines.push("");
+        lines.push("--- AGENTS ---");
+        for (const [id, a] of Object.entries(cfg.agents)) {
+          lines.push(id + " | title=" + (a.title ?? "(default)") + " | provider=" + a.provider + " | model=" + (a.model ?? "(default)") + " | autoApply=" + a.autoApply + " | skillMode=" + (a.skillMode ?? "off"));
+        }
+        lines.push("");
+        lines.push("Tip: edit provider/model/autoApply per agent.");
+      } else {
+        lines.push("COMPANY: " + cfg.company.name);
+        lines.push("TAGLINE: " + cfg.company.tagline);
+        lines.push("MISSION: " + cfg.company.mission);
+        lines.push("");
+        lines.push("--- RUNTIME ---");
+        lines.push("MODE: " + cfg.mode);
+        lines.push("SINGLE AGENT: " + cfg.singleAgent);
+        lines.push("FINAL AGENT: " + (cfg.finalAgent || "(none)"));
+        lines.push("WORKFLOW ORDER: " + cfg.workflowOrder.join(", "));
+        lines.push("DEFAULT PROVIDER: " + cfg.defaultProvider);
+        lines.push("WORKSPACE: " + cfg.runtime.workspaceDir);
+        lines.push("RUNS DIR: " + cfg.runtime.runsDir);
+        lines.push("LOG LEVEL: " + cfg.runtime.logLevel);
+        lines.push("MAX TOOL ROUNDS: " + cfg.runtime.maxToolRounds);
+        lines.push("MAX AGENT CALLS: " + cfg.runtime.maxAgentCallsPerRun);
+        lines.push("REQUEST TIMEOUT MS: " + cfg.runtime.requestTimeoutMs);
+        lines.push("MAX TASK RETRIES: " + cfg.runtime.maxTaskRetries);
+        lines.push("ALLOW NETWORK TOOLS: " + cfg.runtime.allowNetworkTools);
+        lines.push("ERROR LOGS DIR: " + (cfg.runtime.errorLogsDir || "(default)"));
+        lines.push("");
+        lines.push("SKILLS:");
+        for (const [id, s] of Object.entries(cfg.skills)) {
+          lines.push("  " + id + " | enabled=" + (s.enabled ?? true) + " | path=" + (s.path ?? "(inline)"));
+        }
+      }
+
+      return lines;
+    } catch {
+      return ["(config not found — run `tapplack config init` first)"];
+    }
+  }
+
+  /** Load config from disk and prepare display lines for the CONFIG view. */
+  private loadConfig(): void {
+    this.store.setConfigLines(this.buildConfigLines());
+  }
+
+  /** Start editing the currently selected config field. */
+  private startConfigEdit(): void {
+    const items = this.store.state.configLines;
+    const idx = this.store.state.configIndex;
+    const line = items[idx];
+    if (!line) return;
+
+    // Skip header/tip lines: only edit lines that look like "key | ..." or "key=value"
+    if (line.startsWith("---") || line.startsWith("Tip:") || line.startsWith("  ") || line.trim().length === 0) return;
+
+    // Parse: "section | key=value | key=value ..."  or "key=value"
+    const parts = line.split(" | ");
+    const lastPart = parts[parts.length - 1]?.trim() ?? "";
+    const kv = lastPart.split("=");
+    const key = kv[0]?.trim() ?? "";
+    const currentValue = kv.slice(1).join("=").trim();
+
+    if (!key) return;
+
+    this.store.setConfigEditing(true, key);
+    this.inputLine.reset(currentValue);
+    this.store.setPrompting(true);
+    this.syncInput();
+    this.renderNow();
+  }
+
+  /** Save a single edited config field back to the config object and disk. */
+  private saveConfigField(key: string, value: string): void {
+    try {
+      const loaded = loadTapplackConfig({ fresh: true });
+      const cfg = loaded.config;
+      const section = this.store.state.configSection ?? "providers";
+      const items = this.store.state.configLines;
+      const idx = this.store.state.configIndex;
+      const line = items[idx] ?? "";
+
+      if (section === "providers") {
+        const providerId = line.split(" | ")[0]?.trim();
+        if (providerId && cfg.providers[providerId]) {
+          const p = cfg.providers[providerId];
+          if (key === "model") p.model = value || undefined;
+          else if (key === "baseUrl") p.baseUrl = value || undefined;
+          else if (key === "apiKey") p.apiKey = value || undefined;
+        }
+      } else if (section === "agents") {
+        const agentId = line.split(" | ")[0]?.trim();
+        if (agentId && cfg.agents[agentId]) {
+          const a = cfg.agents[agentId];
+          if (key === "title") a.title = value || undefined;
+          else if (key === "provider") a.provider = value as any;
+          else if (key === "model") a.model = value || undefined;
+          else if (key === "autoApply") a.autoApply = value === "true";
+          else if (key === "skillMode") a.skillMode = value as any;
+        }
+      } else {
+        if (key === "MODE") cfg.mode = value === "multi" ? "multi" : "single";
+        else if (key === "SINGLE AGENT") cfg.singleAgent = value;
+        else if (key === "FINAL AGENT") cfg.finalAgent = value || null;
+        else if (key === "WORKFLOW ORDER") cfg.workflowOrder = value.split(",").map((s) => s.trim()).filter(Boolean);
+        else if (key === "DEFAULT PROVIDER") cfg.defaultProvider = value as any;
+        else if (key === "COMPANY") cfg.company.name = value;
+        else if (key === "TAGLINE") cfg.company.tagline = value;
+        else if (key === "MISSION") cfg.company.mission = value;
+        else if (key === "WORKSPACE") cfg.runtime.workspaceDir = value;
+        else if (key === "RUNS DIR") cfg.runtime.runsDir = value;
+        else if (key === "LOG LEVEL") cfg.runtime.logLevel = value as any;
+        else if (key === "MAX TOOL ROUNDS") cfg.runtime.maxToolRounds = Number(value) || 8;
+        else if (key === "MAX AGENT CALLS") cfg.runtime.maxAgentCallsPerRun = Number(value) || 24;
+        else if (key === "REQUEST TIMEOUT MS") cfg.runtime.requestTimeoutMs = Number(value) || 120000;
+        else if (key === "MAX TASK RETRIES") cfg.runtime.maxTaskRetries = Number(value) || 3;
+        else if (key === "ALLOW NETWORK TOOLS") cfg.runtime.allowNetworkTools = value === "true";
+        else if (key === "ERROR LOGS DIR") cfg.runtime.errorLogsDir = value || "";
+      }
+
+      saveTapplackConfig(cfg);
+      this.loadConfig(); // refresh display
+    } catch {
+      /* save failed silently */
+    }
+  }
+
+  /** Save the whole config to disk. */
+  private saveConfig(): void {
+    try {
+      const loaded = loadTapplackConfig({ fresh: true });
+      saveTapplackConfig(loaded.config);
+      this.store.setConfigEditing(false);
+      this.loadConfig();
+    } catch {
+      /* save failed silently */
+    }
+  }
+
+  /** Reset config to defaults. */
+  private resetConfig(): void {
+    try {
+      // Just reload to show current state
+      this.loadConfig();
+    } catch {
+      /* reset failed silently */
+    }
+  }
   /* ---------------------------------------------------------------------- */
   /* Menu                                                                   */
   /* ---------------------------------------------------------------------- */

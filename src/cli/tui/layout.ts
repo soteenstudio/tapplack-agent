@@ -169,6 +169,8 @@ function buildBody(state: TuiState, width: number, height: number, now: number):
       return logsBody(state, width, height);
     case 'menu':
       return menuBody(state, width, height);
+    case 'config':
+      return configBody(state, width, height);
     case 'main':
     default:
       return mainBody(state, width, height);
@@ -297,6 +299,7 @@ function menuBody(state: TuiState, width: number, height: number): string[] {
     approval: 'pending human gate',
     logs: 'scrollable log + temp errors',
     menu: 'shortcuts',
+    config: 'edit config.json',
   };
   const lines: string[] = [paint('PAGES', 'bold', 'cyan'), ''];
   VIEW_ORDER.forEach((view, index) => {
@@ -311,7 +314,46 @@ function menuBody(state: TuiState, width: number, height: number): string[] {
     );
   });
   lines.push('');
-  lines.push(paint('↑↓ move · Enter open · 1-5 jump · Esc close', 'dim'));
+  lines.push(paint('↑↓ move · Enter open · 1-6 jump · Esc close', 'dim'));
+  return lines.slice(0, height);
+}
+
+function configBody(state: TuiState, width: number, height: number): string[] {
+  const lines: string[] = [paint('CONFIG', 'bold', 'brightMagenta'), ''];
+
+  const section = state.configSection ?? 'providers';
+  const sectionLabels: Record<string, string> = {
+    providers: 'PROVIDERS (API keys, models, base URLs)',
+    agents: 'AGENTS (provider + model per agent)',
+    runtime: 'RUNTIME (mode, agent, workflow)',
+  };
+  const label = sectionLabels[section] ?? sectionLabels.providers;
+  const short = (section[0] ?? 'P').toUpperCase() + (section[1] ?? 'R').toUpperCase() + (section[2] ?? 'V').toUpperCase();
+  lines.push(
+    `  ${paint('Section:', 'dim')} ${label}  ${paint(`(${short})`, 'dim')}`,
+  );
+  lines.push('');
+
+  const items = state.configLines;
+  const start = Math.max(0, Math.min(state.configIndex, Math.max(0, items.length - 1)));
+  const visible = Math.max(1, height - 6);
+  const displayStart = Math.max(0, Math.min(start, Math.max(0, items.length - visible)));
+
+  for (let i = displayStart; i < Math.min(items.length, displayStart + visible); i += 1) {
+    const selected = i === state.configIndex;
+    const marker = selected ? paint('▸', 'bold', 'brightCyan') : ' ';
+    const value = items[i] ?? '';
+    const line = `  ${marker} ${truncateVisible(value, width - 6)}`;
+    lines.push(selected ? paint(line, 'bold', 'brightCyan') : line);
+  }
+
+  lines.push('');
+  lines.push(
+    paint(
+      `  ↑↓ move · ${state.configEditing ? 'Enter save · Esc cancel' : 'Enter edit'} · s save config · r reset · q/back · 1-6 jump`,
+      'dim',
+    ),
+  );
   return lines.slice(0, height);
 }
 

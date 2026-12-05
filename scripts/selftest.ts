@@ -948,6 +948,36 @@ async function main(): Promise<void> {
     tui.dispose();
   }
 
+  process.stdout.write('\nCONFIG: TUI config tab navigation and editing\n');
+  {
+    const store = new ViewStore({ now: () => 0 });
+    // Config section navigation
+    store.setConfigSection('agents');
+    check('config section starts as agents', store.state.configSection === 'agents', store.state.configSection);
+    store.setConfigSection('runtime');
+    check('config section switches to runtime', store.state.configSection === 'runtime', store.state.configSection);
+    store.setConfigSection('providers');
+    check('config section switches to providers', store.state.configSection === 'providers', store.state.configSection);
+
+    // Config index movement
+    store.setConfigSection('providers');
+    store.moveConfigIndex(1);
+    check('config index moves down', store.state.configIndex === 1, String(store.state.configIndex));
+    store.moveConfigIndex(-1);
+    check('config index moves up', store.state.configIndex === 0, String(store.state.configIndex));
+    store.moveConfigIndex(100);
+    check('config index clamps at max', store.state.configIndex === store.configItemCount() - 1, String(store.state.configIndex));
+    store.moveConfigIndex(-100);
+    check('config index clamps at 0', store.state.configIndex === 0, String(store.state.configIndex));
+
+    // Config editing state
+    store.setConfigEditing(true, 'model');
+    check('config editing flag', store.state.configEditing === true, String(store.state.configEditing));
+    check('config edit key', store.state.configEditKey === 'model', String(store.state.configEditKey));
+    store.setConfigEditing(false);
+    check('config editing off', store.state.configEditing === false, String(store.state.configEditing));
+  }
+
   process.stdout.write('\nSKILLS: discovery, frontmatter, and registry\n');
   const skillRoot = join(workspace, '.tapplack', 'skills');
   const skillDir = join(skillRoot, 'pdf_report');
