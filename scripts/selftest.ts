@@ -991,6 +991,7 @@ async function main(): Promise<void> {
     check('config section switches to providers', store.state.configSection === 'providers', store.state.configSection);
 
     // Config index movement
+    store.setConfigLines(['a', 'b', 'c', 'd']);
     store.setConfigSection('providers');
     store.moveConfigIndex(1);
     check('config index moves down', store.state.configIndex === 1, String(store.state.configIndex));
