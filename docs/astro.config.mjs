@@ -16,6 +16,11 @@ export default defineConfig({
       description:
         'Usage documentation for Tapplack Agent — a terminal command center for AI-assisted software tasks.',
       favicon: '/favicon.svg',
+      defaultLocale: 'root',
+      locales: {
+        root: { label: 'English', lang: 'en' },
+        id: { label: 'Indonesia', lang: 'id' },
+      },
       social: [
         {
           icon: 'github',
@@ -24,43 +29,125 @@ export default defineConfig({
         },
       ],
       customCss: ['./src/styles/custom.css'],
+      components: {
+        Head: './src/components/Head.astro',
+      },
       editLink: {
         baseUrl: 'https://github.com/soteenstudio/atma-agent/edit/main/docs/',
       },
       sidebar: [
         {
           label: 'Start here',
+          translations: { id: 'Mulai di sini' },
           items: [
-            { label: 'Overview', slug: '' },
-            { label: 'Install', slug: 'start/install' },
-            { label: 'Quickstart', slug: 'start/quickstart' },
-            { label: 'How it works', slug: 'start/concepts' },
+            { label: 'Overview', translations: { id: 'Ikhtisar' }, slug: '' },
+            {
+              label: 'Install',
+              translations: { id: 'Instalasi' },
+              slug: 'start/install',
+            },
+            {
+              label: 'Quickstart',
+              translations: { id: 'Mulai cepat' },
+              slug: 'start/quickstart',
+            },
+            {
+              label: 'How it works',
+              translations: { id: 'Cara kerjanya' },
+              slug: 'start/concepts',
+            },
           ],
         },
         {
           label: 'Guides',
+          translations: { id: 'Panduan' },
           items: [
-            { label: 'Interactive session', slug: 'guides/session' },
-            { label: 'Running tasks', slug: 'guides/tasks' },
-            { label: 'Providers & models', slug: 'guides/providers' },
-            { label: 'Agents', slug: 'guides/agents' },
-            { label: 'Workflows', slug: 'guides/workflows' },
-            { label: 'Skills', slug: 'guides/skills' },
-            { label: 'Human approval', slug: 'guides/approval' },
-            { label: 'Configuration', slug: 'guides/configuration' },
-            { label: 'Safety & permissions', slug: 'guides/safety' },
-            { label: 'Runs & artifacts', slug: 'guides/runs' },
-            { label: 'Troubleshooting', slug: 'guides/troubleshooting' },
+            {
+              label: 'Interactive session',
+              translations: { id: 'Sesi interaktif' },
+              slug: 'guides/session',
+            },
+            {
+              label: 'Running tasks',
+              translations: { id: 'Menjalankan tugas' },
+              slug: 'guides/tasks',
+            },
+            {
+              label: 'Providers & models',
+              translations: { id: 'Provider & model' },
+              slug: 'guides/providers',
+            },
+            {
+              label: 'Agents',
+              translations: { id: 'Agen' },
+              slug: 'guides/agents',
+            },
+            {
+              label: 'Workflows',
+              translations: { id: 'Alur kerja' },
+              slug: 'guides/workflows',
+            },
+            {
+              label: 'Skills',
+              translations: { id: 'Skill' },
+              slug: 'guides/skills',
+            },
+            {
+              label: 'Human approval',
+              translations: { id: 'Persetujuan manusia' },
+              slug: 'guides/approval',
+            },
+            {
+              label: 'Configuration',
+              translations: { id: 'Konfigurasi' },
+              slug: 'guides/configuration',
+            },
+            {
+              label: 'Safety & permissions',
+              translations: { id: 'Keamanan & izin' },
+              slug: 'guides/safety',
+            },
+            {
+              label: 'Runs & artifacts',
+              translations: { id: 'Run & artefak' },
+              slug: 'guides/runs',
+            },
+            {
+              label: 'Troubleshooting',
+              translations: { id: 'Pemecahan masalah' },
+              slug: 'guides/troubleshooting',
+            },
           ],
         },
         {
           label: 'Reference',
+          translations: { id: 'Referensi' },
           items: [
-            { label: 'CLI commands', slug: 'reference/cli' },
-            { label: 'Slash commands', slug: 'reference/slash-commands' },
-            { label: 'Config file', slug: 'reference/config' },
-            { label: 'Environment variables', slug: 'reference/environment' },
-            { label: 'Keyboard shortcuts', slug: 'reference/keyboard' },
+            {
+              label: 'CLI commands',
+              translations: { id: 'Perintah CLI' },
+              slug: 'reference/cli',
+            },
+            {
+              label: 'Slash commands',
+              translations: { id: 'Perintah slash' },
+              slug: 'reference/slash-commands',
+            },
+            {
+              label: 'Config file',
+              translations: { id: 'File konfigurasi' },
+              slug: 'reference/config',
+            },
+            {
+              label: 'Environment variables',
+              translations: { id: 'Variabel lingkungan' },
+              slug: 'reference/environment',
+            },
+            {
+              label: 'Keyboard shortcuts',
+              translations: { id: 'Pintasan keyboard' },
+              slug: 'reference/keyboard',
+            },
           ],
         },
       ],

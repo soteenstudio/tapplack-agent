@@ -1,0 +1,13 @@
+---
+import Default from '@astrojs/starlight/components/Head.astro';
+import { ClientRouter } from 'astro:transitions';
+---
+
+<Default />
+<ClientRouter />
+<script is:inline>
+  document.documentElement.classList.add('motion-ready');
+</script>
+<script>
+  import '../scripts/motion';
+</script>
