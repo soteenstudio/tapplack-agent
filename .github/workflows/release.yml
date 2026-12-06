@@ -1,0 +1,112 @@
+name: Release
+
+# Every push to main publishes a new npm version and a GitHub release.
+# Versions look like v0.<year>.<n>, where <n> counts up with each release of that
+# year (v0.2026.1, v0.2026.2, ...). The number is derived from existing git tags,
+# so package.json never needs a version bump and CI never commits to main.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time, so two quick pushes can never pick the same number.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # push the version tag and create the GitHub release
+  id-token: write # npm provenance
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: pnpm/action-setup@v4 # pnpm version comes from "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+
+      - name: Compute next version
+        run: |
+          year=$(date -u +%Y)
+          last=$(git tag --list "v0.${year}.*" | awk -F. '{print $3}' | sort -n | tail -1)
+          next=$(( ${last:-0} + 1 ))
+          {
+            echo "VERSION=0.${year}.${next}"
+            echo "TAG=v0.${year}.${next}"
+            echo "PREV_TAG=$(git tag --list 'v0.*' --sort=-v:refname | head -1)"
+          } >> "$GITHUB_ENV"
+
+      # The tag is pushed first so the number is reserved before publishing.
+      - name: Tag this commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG" "$GITHUB_SHA"
+          git push origin "$TAG"
+
+      - name: Publish to npm
+        id: publish
+        run: |
+          npm pkg set version="$VERSION"
+          npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # Provenance is only supported for public repositories.
+          NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private == false }}
+
+      # If publishing failed, give the number back by deleting the tag. But if npm
+      # actually has this version (e.g. the upload succeeded and only the response
+      # was lost), keep the tag: re-using the number would make every later run fail.
+      - name: Release the tag again if nothing was published
+        if: failure() && steps.publish.outcome == 'failure'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          name=$(npm pkg get name | tr -d '"')
+          if npm view "${name}@${VERSION}" version 2>/dev/null | grep -q .; then
+            echo "::warning::${VERSION} exists on npm despite the error; keeping tag ${TAG}."
+          else
+            git push origin --delete "$TAG"
+          fi
+
+      # Release notes are intentionally neutral: no commit messages, just a link to
+      # the full comparison.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          name=$(npm pkg get name | tr -d '"')
+          repo_url="https://github.com/${GITHUB_REPOSITORY}"
+          if [ -n "$PREV_TAG" ]; then
+            changes="${repo_url}/compare/${PREV_TAG}...${TAG}"
+          else
+            changes="${repo_url}/commits/${TAG}"
+          fi
+          cat > notes.md <<NOTES
+          Release ${TAG}.
+
+          This version is available on npm.
+
+          - Full list of changes: ${changes}
+          - npm package: https://www.npmjs.com/package/${name}/v/${VERSION}
+
+          Install or update:
+
+              npm install -g ${name}@${VERSION}
+          NOTES
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md --verify-tag --latest
