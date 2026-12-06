@@ -22,7 +22,8 @@
     "build:fast": "tsdown",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsx scripts/selftest.ts",
-    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
+    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\"",
+    "license:headers": "node scripts/license-header.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",

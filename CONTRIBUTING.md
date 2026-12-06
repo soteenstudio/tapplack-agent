@@ -42,6 +42,7 @@ Configuration lives outside the repo at `~/.tapplack/config.json` (`%USERPROFILE
 | `pnpm run link` | Build and link `tapplack` globally. |
 | `pnpm run setup` | `pnpm install`, then `pnpm run link`. |
 | `pnpm clean` | Remove `dist/`. |
+| `pnpm license:headers` | Install the license header on every `src/**/*.ts` file. |
 
 ## Project layout
 
@@ -72,14 +73,22 @@ docs/                   Astro + Starlight documentation site
 - Use `import type` for type-only imports. `verbatimModuleSyntax` is enabled.
 - `tsconfig.json` is strict: `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, and `noImplicitOverride` are on. Handle possibly undefined values instead of asserting them away.
 - Target Node.js 20 syntax. Do not add dependencies to the runtime unless the feature cannot be done with the current tool set.
-- Every code file carries a two-line SPDX header:
+- Every TypeScript file in `src/` carries this header:
 
   ```
-  // Copyright 2026 SoTeen Studio
-  // SPDX-License-Identifier: Apache-2.0
+  /*
+   * Copyright 2025-2026 SoTeen Studio
+   *
+   * Licensed under the Apache License, Version 2.0 (the "License")
+   * you may not use this file except in compliance with the License.
+   * You may obtain a copy of the License at
+   *
+   * http://www.apache.org/licenses/LICENSE-2.0
+   */
   ```
 
-  Use `#` for YAML, `/* ... */` for CSS, and place the `//` lines inside the `---` frontmatter of `.astro` files. In files with a shebang, put the header on the line after it.
+  Run `pnpm license:headers` after adding or renaming files. It strips an old license header and installs this one, while leaving documentation comments untouched. It is safe to run repeatedly. In files with a shebang, the header goes on the line after it.
+- Code outside `src/` keeps the short SPDX header: `//` for JS/TS, `#` for YAML, `/* ... */` for CSS, and `//` inside the `---` frontmatter of `.astro` files.
 - Keep secrets out of the repository. Provider keys go in the global config or environment variables, and `.env` is gitignored.
 - `workspace/` is the only directory agents may write to, and `runs/` holds artifacts. Both are gitignored. Do not widen the command whitelist or workspace boundary in `src/tools/safety.ts` without a clear safety reason.
 - New runtime behavior gets a matching assertion in `scripts/selftest.ts` where possible. The suite must stay dependency-free and runnable without an API key.
@@ -131,7 +140,7 @@ A few release details matter when you prepare a change:
 
 - [ ] Branch is off `main` and the change is focused.
 - [ ] `pnpm test` and `pnpm build` pass locally.
-- [ ] New code files have the SPDX header.
+- [ ] `pnpm license:headers` has been run and new files carry the license header.
 - [ ] Docs are updated in both English and Indonesian when behavior changed.
 - [ ] No keys, `.env`, `runs/`, `workspace/`, or build output is included.
 - [ ] `pnpm-lock.yaml` is updated if dependencies changed.
