@@ -79,11 +79,21 @@ jobs:
       - name: Publish to npm
         id: publish
         run: |
+          echo "npm version: $(npm --version)"
           npm pkg set version="$VERSION"
-          npm publish --access public
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/npmrc"
+            npm publish --access public --userconfig "$RUNNER_TEMP/npmrc"
+          else
+            npm publish --access public
+          fi
         env:
-          # No NODE_AUTH_TOKEN on purpose: npm detects the GitHub OIDC environment
-          # and exchanges it for a short-lived publish token.
+          # Preferred: npm Trusted Publishing (OIDC). The publisher on npmjs.com
+          # must match the CURRENT repository name and this workflow file. After
+          # a repository rename the old entry no longer matches, npm falls back
+          # to token auth, and publish fails with ENEEDAUTH.
+          # Optional fallback: set the NPM_TOKEN secret to a granular publish token.
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           # Provenance is only supported for public repositories.
           NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private == false }}
 

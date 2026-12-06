@@ -5,6 +5,13 @@
   "license": "Apache-2.0",
   "author": "SoTeen Studio",
   "type": "module",
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
   "bin": {
     "tapplack": "bin/tapplack.mjs"
   },

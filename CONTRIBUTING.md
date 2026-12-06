@@ -131,7 +131,7 @@ A push to `main` starts the release workflow only when it changes `src/**`, `bin
 A few release details matter when you prepare a change:
 
 - Versions are `v0.<year>.<n>`, computed from existing tags. Do not bump `version` in `package.json` and do not create release tags yourself.
-- Publishing uses npm Trusted Publishing with OIDC. There is no npm token to configure or share.
+- Publishing uses npm Trusted Publishing with OIDC. The publisher registered on npmjs.com must match the current repository name and `.github/workflows/release.yml`. After a repository rename it has to be updated there, otherwise npm cannot authenticate and publish fails with `ENEEDAUTH`. As a fallback, the `NPM_TOKEN` secret can hold a granular npm publish token.
 - The CI job installs npm 11.5.1 or newer because older bundled npm versions cannot use trusted publishing.
 - If you changed dependencies, commit the updated `pnpm-lock.yaml` in the same pull request.
 - A release can also be started manually from the Actions tab with `workflow_dispatch`.
