@@ -1,0 +1,218 @@
+/* -------------------------------------------------------------------------- */
+/* Tapplack docs theme — clean, quiet, terminal-adjacent.                     */
+/* -------------------------------------------------------------------------- */
+
+:root {
+  --sl-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --sl-font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono',
+    monospace;
+  --sl-content-width: 52rem;
+  --sl-text-code: 0.86rem;
+
+  --sl-color-accent-low: #1a1d2e;
+  --sl-color-accent: #8b9cff;
+  --sl-color-accent-high: #d4d9ff;
+
+  --sl-color-bg: #0b0c10;
+  --sl-color-bg-nav: rgba(11, 12, 16, 0.88);
+  --sl-color-bg-sidebar: #0b0c10;
+  --sl-color-bg-inline-code: #161926;
+  --sl-color-hairline: #1d2030;
+  --sl-color-hairline-light: #262a3d;
+
+  --sl-color-white: #f4f5fa;
+  --sl-color-gray-1: #e4e6ef;
+  --sl-color-gray-2: #b9bccb;
+  --sl-color-gray-3: #8d91a4;
+  --sl-color-gray-4: #5d6175;
+  --sl-color-gray-5: #303447;
+  --sl-color-gray-6: #1b1e2b;
+  --sl-color-gray-7: #121520;
+  --sl-color-black: #0b0c10;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #e9ecff;
+  --sl-color-accent: #4f5bd5;
+  --sl-color-accent-high: #2b2f6b;
+
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-nav: rgba(255, 255, 255, 0.9);
+  --sl-color-bg-sidebar: #fbfbfd;
+  --sl-color-bg-inline-code: #f2f3f9;
+  --sl-color-hairline: #e6e8f0;
+  --sl-color-hairline-light: #d9dce8;
+
+  --sl-color-white: #171923;
+  --sl-color-gray-1: #232634;
+  --sl-color-gray-2: #3c4052;
+  --sl-color-gray-3: #5d6175;
+  --sl-color-gray-4: #7c8094;
+  --sl-color-gray-5: #b7bac8;
+  --sl-color-gray-6: #e6e8f0;
+  --sl-color-gray-7: #f4f5f9;
+  --sl-color-black: #ffffff;
+}
+
+/* A quiet top border and a slightly calmer sidebar. */
+.header {
+  border-bottom: 1px solid var(--sl-color-hairline);
+  backdrop-filter: blur(12px);
+}
+
+.sidebar-pane {
+  border-inline-end: 1px solid var(--sl-color-hairline);
+}
+
+.sidebar-content a {
+  border-radius: 6px;
+}
+
+/* Headings: tighter, no oversized display type. */
+.sl-markdown-content h1,
+.content-panel h1 {
+  letter-spacing: -0.025em;
+}
+
+.sl-markdown-content h2 {
+  letter-spacing: -0.015em;
+  margin-top: 2.4em;
+}
+
+.sl-markdown-content h3 {
+  letter-spacing: -0.01em;
+}
+
+/* Tables feel like reference material, not decoration. */
+.sl-markdown-content table {
+  font-size: 0.9rem;
+}
+
+.sl-markdown-content th {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.sl-markdown-content td,
+.sl-markdown-content th {
+  padding-block: 0.6rem;
+}
+
+/* Inline code: compact and readable. */
+.sl-markdown-content :not(pre) > code {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 5px;
+  padding: 0.1em 0.35em;
+  font-size: 0.86em;
+}
+
+/* Code blocks: subtle frame, no loud shadows. */
+.sl-markdown-content .expressive-code .frame {
+  border-radius: 10px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Landing page                                                               */
+/* -------------------------------------------------------------------------- */
+
+.tpl-splash .hero {
+  padding-block: clamp(2.5rem, 6vw, 5rem) 1.5rem;
+}
+
+.tpl-splash .hero h1 {
+  font-size: clamp(2.2rem, 6vw, 4rem);
+  letter-spacing: -0.045em;
+  line-height: 1.02;
+}
+
+.tpl-splash .hero .tagline {
+  max-width: 46rem;
+  color: var(--sl-color-gray-2);
+  font-size: clamp(1rem, 1.8vw, 1.15rem);
+  line-height: 1.65;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+.hero-actions a {
+  border-radius: 8px;
+}
+
+.tapplack-lead {
+  margin: 0 auto 2.5rem;
+  max-width: 48rem;
+  color: var(--sl-color-gray-2);
+  font-size: 1.02rem;
+  line-height: 1.7;
+}
+
+.tapplack-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+  margin: 1.5rem 0 3rem;
+}
+
+.tapplack-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 1.05rem 1.1rem 1.15rem;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sl-color-bg) 88%, var(--sl-color-gray-6));
+  text-decoration: none;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.tapplack-card:hover {
+  border-color: var(--sl-color-accent);
+  background: color-mix(in srgb, var(--sl-color-bg) 82%, var(--sl-color-accent-low));
+  transform: translateY(-1px);
+}
+
+.tapplack-card__kicker {
+  color: var(--sl-color-accent);
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+}
+
+.tapplack-card strong {
+  color: var(--sl-color-white);
+  font-size: 0.98rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.tapplack-card span:last-child {
+  color: var(--sl-color-gray-3);
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.tapplack-install {
+  margin: 1rem 0 2.5rem;
+}
+
+.tapplack-install pre {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 10px;
+}
+
+.tapplack-note {
+  border-left: 2px solid var(--sl-color-accent);
+  padding: 0.2rem 0 0.2rem 1rem;
+  color: var(--sl-color-gray-2);
+  font-size: 0.92rem;
+}
+
+/* Keep the splash page width comfortable. */
+.tpl-splash .main-pane {
+  --sl-content-width: 54rem;
+}

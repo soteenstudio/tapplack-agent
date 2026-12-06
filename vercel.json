@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "cd docs && pnpm install --ignore-workspace",
+  "buildCommand": "cd docs && pnpm build",
+  "outputDirectory": "docs/dist"
+}

@@ -8,3 +8,9 @@ workspace/
 .DS_Store
 Thumbs.db
 *.sh
+
+# Docs site
+docs/node_modules/
+docs/dist/
+docs/.astro/
+.vercel/
