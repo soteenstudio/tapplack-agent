@@ -64,13 +64,15 @@ Itulah yang membuat gerbang ini dapat dipercaya: hal yang Anda setujui adalah ha
   <figcaption>
     <span class="tui-window__title">tapplack — approval</span>
   </figcaption>
-  <img
-    src="/images/tui/approval-gate.png"
-    alt="Tab APPROVAL menampilkan tindakan write_file yang diblokir dan prompt untuk menerapkannya atau membiarkannya tertunda."
-    width="1108"
-    height="558"
-    decoding="async"
-  />
+  <a class="tui-window__link" href="/images/tui/approval-gate.png" target="_blank" rel="noreferrer">
+    <img
+      src="/images/tui/approval-gate.png"
+      alt="Tab APPROVAL menampilkan tindakan write_file yang diblokir dan prompt untuk menerapkannya atau membiarkannya tertunda."
+      width="1108"
+      height="558"
+      decoding="async"
+    />
+  </a>
 </figure>
 
 ```text

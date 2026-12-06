@@ -248,6 +248,12 @@
   letter-spacing: 0.02em;
 }
 
+.sl-markdown-content .tui-window__link {
+  display: block;
+  line-height: 0;
+  cursor: zoom-in;
+}
+
 .sl-markdown-content .tui-window img {
   display: block;
   width: 100%;

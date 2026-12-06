@@ -79,13 +79,15 @@ Type `/` and a suggestion list appears. <kbd>↑</kbd>/<kbd>↓</kbd> move the h
   <figcaption>
     <span class="tui-window__title">tapplack — /help</span>
   </figcaption>
-  <img
-    src="/images/tui/session-help.png"
-    alt="The slash command suggestion list open above the input bar, showing /help and related commands."
-    width="1108"
-    height="558"
-    decoding="async"
-  />
+  <a class="tui-window__link" href="/images/tui/session-help.png" target="_blank" rel="noreferrer">
+    <img
+      src="/images/tui/session-help.png"
+      alt="The slash command suggestion list open above the input bar, showing /help and related commands."
+      width="1108"
+      height="558"
+      decoding="async"
+    />
+  </a>
 </figure>
 
 See [Slash commands](/reference/slash-commands/) for the full catalogue.

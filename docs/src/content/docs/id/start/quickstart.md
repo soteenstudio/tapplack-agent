@@ -49,13 +49,15 @@ dan agen yang aktif. Setelah itu muncul prompt.
   <figcaption>
     <span class="tui-window__title">tapplack — READY</span>
   </figcaption>
-  <img
-    src="/images/tui/session-ready.png"
-    alt="Sesi interaktif Tapplack dalam status READY, dengan tugas yang sudah diketik di bilah input."
-    width="1108"
-    height="558"
-    decoding="async"
-  />
+  <a class="tui-window__link" href="/images/tui/session-ready.png" target="_blank" rel="noreferrer">
+    <img
+      src="/images/tui/session-ready.png"
+      alt="Sesi interaktif Tapplack dalam status READY, dengan tugas yang sudah diketik di bilah input."
+      width="1108"
+      height="558"
+      decoding="async"
+    />
+  </a>
 </figure>
 
 Ketik tugas yang konkret:

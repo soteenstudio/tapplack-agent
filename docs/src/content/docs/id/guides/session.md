@@ -79,13 +79,15 @@ dilengkapi, misalnya `/config se` → `/config set `.
   <figcaption>
     <span class="tui-window__title">tapplack — /help</span>
   </figcaption>
-  <img
-    src="/images/tui/session-help.png"
-    alt="Daftar saran perintah slash terbuka di atas bilah input, menampilkan /help dan perintah terkait."
-    width="1108"
-    height="558"
-    decoding="async"
-  />
+  <a class="tui-window__link" href="/images/tui/session-help.png" target="_blank" rel="noreferrer">
+    <img
+      src="/images/tui/session-help.png"
+      alt="Daftar saran perintah slash terbuka di atas bilah input, menampilkan /help dan perintah terkait."
+      width="1108"
+      height="558"
+      decoding="async"
+    />
+  </a>
 </figure>
 
 Lihat [Perintah slash](/id/reference/slash-commands/) untuk katalog lengkapnya.

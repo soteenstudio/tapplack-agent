@@ -49,13 +49,15 @@ active agents. Then you get a prompt.
   <figcaption>
     <span class="tui-window__title">tapplack — READY</span>
   </figcaption>
-  <img
-    src="/images/tui/session-ready.png"
-    alt="The Tapplack interactive session in the READY state, with a task typed into the input bar."
-    width="1108"
-    height="558"
-    decoding="async"
-  />
+  <a class="tui-window__link" href="/images/tui/session-ready.png" target="_blank" rel="noreferrer">
+    <img
+      src="/images/tui/session-ready.png"
+      alt="The Tapplack interactive session in the READY state, with a task typed into the input bar."
+      width="1108"
+      height="558"
+      decoding="async"
+    />
+  </a>
 </figure>
 
 Type a concrete task:
