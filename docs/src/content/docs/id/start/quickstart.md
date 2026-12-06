@@ -54,7 +54,7 @@ dan agen yang aktif. Setelah itu muncul prompt.
       src="/images/tui/session-ready.png"
       alt="Sesi interaktif Tapplack dalam status READY, dengan tugas yang sudah diketik di bilah input."
       width="1108"
-      height="554"
+      height="544"
       decoding="async"
     />
   </a>

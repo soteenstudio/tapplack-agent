@@ -67,7 +67,7 @@ gate trustworthy: the thing you approved is the thing that runs.
       src="/images/tui/approval-gate.png"
       alt="The APPROVAL tab showing a blocked write_file action and the prompt to apply it or keep it pending."
       width="1108"
-      height="554"
+      height="544"
       decoding="async"
     />
   </a>
