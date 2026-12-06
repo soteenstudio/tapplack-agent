@@ -9,7 +9,7 @@ import starlight from '@astrojs/starlight';
  * serve as-is. Set `SITE_URL` when deploying to a custom domain.
  */
 export default defineConfig({
-  site: process.env.SITE_URL ?? 'https://tapplack-docs.vercel.app',
+  site: process.env.SITE_URL ?? 'https://tapplack-agent.soteenstudio.my.id',
   integrations: [
     starlight({
       title: 'Tapplack Agent',
