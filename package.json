@@ -4,6 +4,10 @@
   "description": "Tapplack Agent — a colorful terminal command center for a multi-agent AI company.",
   "license": "Apache-2.0",
   "author": "SoTeen Studio",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/soteenstudio/tapplack-agent.git"
+  },
   "type": "module",
   "files": [
     "dist",
