@@ -24,7 +24,7 @@ tapplack start "add input validation to the JSON parser"
 
 Check out the full usage guides, config options, and pipeline walkthroughs in the documentation:
 
-- <https://tapplack-docs.vercel.app>
+- <https://tapplack-agent.soteenstudio.my.id>
 
 ## Contributing
 
