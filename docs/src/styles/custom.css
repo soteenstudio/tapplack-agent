@@ -29,6 +29,11 @@
   --sl-color-gray-6: #1b1e2b;
   --sl-color-gray-7: #121520;
   --sl-color-black: #0b0c10;
+
+  --mac-titlebar-height: 2.4rem;
+  --mac-titlebar-bg: #12141d;
+  --mac-code-shadow: 0 1px 1px rgba(0, 0, 0, 0.3), 0 18px 40px -22px rgba(0, 0, 0, 0.9);
+  --mac-code-shadow-hover: 0 1px 1px rgba(0, 0, 0, 0.3), 0 22px 46px -20px rgba(0, 0, 0, 0.95);
 }
 
 :root[data-theme='light'] {
@@ -52,6 +57,10 @@
   --sl-color-gray-6: #e6e8f0;
   --sl-color-gray-7: #f4f5f9;
   --sl-color-black: #ffffff;
+
+  --mac-titlebar-bg: #f3f4f8;
+  --mac-code-shadow: 0 1px 1px rgba(20, 24, 40, 0.05), 0 18px 38px -24px rgba(20, 24, 40, 0.35);
+  --mac-code-shadow-hover: 0 1px 1px rgba(20, 24, 40, 0.06), 0 22px 44px -22px rgba(20, 24, 40, 0.4);
 }
 
 /* A quiet top border and a slightly calmer sidebar. */
@@ -106,9 +115,83 @@
   font-size: 0.86em;
 }
 
-/* Code blocks: subtle frame, no loud shadows. */
-.sl-markdown-content .expressive-code .frame {
-  border-radius: 10px;
+/* -------------------------------------------------------------------------- */
+/* Code blocks: macOS-style floating windows                                  */
+/* -------------------------------------------------------------------------- */
+
+.sl-markdown-content .expressive-code {
+  margin-block: 1.35rem;
+}
+
+.sl-markdown-content .expressive-code figure.frame {
+  position: relative;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 12px;
+  background: var(--sl-color-bg);
+  box-shadow: var(--mac-code-shadow);
+  overflow: hidden;
+  transition: box-shadow 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.sl-markdown-content .expressive-code figure.frame:hover {
+  border-color: var(--sl-color-gray-5);
+  box-shadow: var(--mac-code-shadow-hover);
+  transform: translateY(-1px);
+}
+
+/* Window title bar, including for blocks that have no title of their own. */
+.sl-markdown-content .expressive-code figure.frame > figcaption.header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--mac-titlebar-height);
+  padding: 0 3.75rem;
+  background: var(--mac-titlebar-bg);
+  border-bottom: 1px solid var(--sl-color-hairline);
+  border-radius: 11px 11px 0 0;
+  z-index: 1;
+}
+
+/* macOS traffic lights. */
+.sl-markdown-content .expressive-code figure.frame > figcaption.header::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 15px;
+  width: 10px;
+  height: 10px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow:
+    18px 0 0 #febc2e,
+    36px 0 0 #28c840;
+  opacity: 1;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/* The default terminal bottom rule is replaced by the border above. */
+.sl-markdown-content .expressive-code figure.frame.is-terminal > figcaption.header::after {
+  display: none;
+}
+
+/* Keep the copy button below the title bar on non-terminal blocks. */
+.sl-markdown-content .expressive-code figure.frame:not(.is-terminal) > .copy {
+  inset-block-start: calc(var(--mac-titlebar-height) + 8px);
+}
+
+/* Window title, shown only when a block sets one. */
+.sl-markdown-content .expressive-code figure.frame > figcaption.header .title {
+  color: var(--sl-color-gray-3);
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+}
+
+/* Match the code surface to the window corners. */
+.sl-markdown-content .expressive-code figure.frame pre {
+  border-radius: 0 0 11px 11px;
 }
 
 /* -------------------------------------------------------------------------- */
