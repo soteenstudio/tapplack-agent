@@ -1,3 +1,6 @@
+# Copyright 2026 SoTeen Studio
+# SPDX-License-Identifier: Apache-2.0
+
 name: Release
 
 # A push to main publishes a new npm version and a GitHub release, but only when

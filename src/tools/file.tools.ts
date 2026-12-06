@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * File tools. All paths are resolved against the workspace root and escapes are
  * rejected. Writes are atomic (temp file + rename) so a killed run never leaves

@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Tool registry. Roles declare tool names in `company.config.ts`; the agent
  * resolves those names here. Unknown names are a config error, surfaces loudly.

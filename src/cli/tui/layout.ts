@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Pure viewport layout. Turns {@link TuiState} into a fixed `height`×`width`
  * grid plus an optional cursor position, so the terminal writer can repaint the

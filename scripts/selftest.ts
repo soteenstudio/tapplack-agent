@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Dependency-free self-test. Verifies the parts that must work without an LLM:
  * workspace confinement, command whitelist, file tools, retry/backoff, the agent

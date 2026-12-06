@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Typed error hierarchy. Providers normalize SDK-specific errors into these so
  * the retry/fallback layer only reasons about `kind` and `retryable`.

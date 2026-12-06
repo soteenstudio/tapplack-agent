@@ -2,6 +2,8 @@
   "name": "@tapplack-ai/tapplack-agent",
   "version": "0.0.0",
   "description": "Tapplack Agent — a colorful terminal command center for a multi-agent AI company.",
+  "license": "Apache-2.0",
+  "author": "SoTeen Studio",
   "type": "module",
   "bin": {
     "tapplack": "bin/tapplack.mjs"

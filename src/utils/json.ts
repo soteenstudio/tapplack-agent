@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Tolerant JSON extraction for agent output.
  * Models regularly wrap JSON in prose or fenced blocks; this pulls the first

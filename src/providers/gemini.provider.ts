@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Google Gemini adapter (@google/genai).
  * Maps the normalized conversation to `contents` and Gemini's functionCall /

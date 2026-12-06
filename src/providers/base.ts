@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Shared plumbing for adapters: timing, usage normalization, and per-request
  * timeout/abort composition. Adapters stay thin; behaviour lives here.

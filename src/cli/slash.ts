@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Slash-command metadata for the REPL: Tab completion and "did you mean".
  *

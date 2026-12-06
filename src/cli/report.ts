@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * High-signal terminal renderers for run summaries, provider routing, and
  * diagnostics. The Markdown artifacts on disk stay untouched; this module is

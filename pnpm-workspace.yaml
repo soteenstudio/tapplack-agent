@@ -1,3 +1,6 @@
+# Copyright 2026 SoTeen Studio
+# SPDX-License-Identifier: Apache-2.0
+
 # pnpm 12 reads build-script policy here (the package.json "pnpm" field is ignored).
 allowBuilds:
   esbuild: true

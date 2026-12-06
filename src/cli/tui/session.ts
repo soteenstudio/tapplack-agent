@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * High-level TUI session: owns the view store, the full-screen writer, the
  * custom input bar, the execution heartbeat, and the logger bridge.

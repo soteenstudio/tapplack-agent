@@ -1,3 +1,6 @@
+// Copyright 2026 SoTeen Studio
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Shared type surface for the whole runtime.
  * Every module depends on this file only — no cycles, no framework types.
