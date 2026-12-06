@@ -60,6 +60,19 @@ Itulah yang membuat gerbang ini dapat dipercaya: hal yang Anda setujui adalah ha
 
 ## Prompt persetujuan
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — approval</span>
+  </figcaption>
+  <img
+    src="/images/tui/approval-gate.png"
+    alt="Tab APPROVAL menampilkan tindakan write_file yang diblokir dan prompt untuk menerapkannya atau membiarkannya tertunda."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 ```text
 Apply this exact action? [y/N]:
 ```

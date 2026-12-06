@@ -75,6 +75,19 @@ Ketik `/` dan daftar saran akan muncul. <kbd>↑</kbd>/<kbd>↓</kbd> memindahka
 sebagian, dan <kbd>Esc</kbd> menutup daftar tanpa membersihkan teks Anda. Subperintah juga
 dilengkapi, misalnya `/config se` → `/config set `.
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — /help</span>
+  </figcaption>
+  <img
+    src="/images/tui/session-help.png"
+    alt="Daftar saran perintah slash terbuka di atas bilah input, menampilkan /help dan perintah terkait."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 Lihat [Perintah slash](/id/reference/slash-commands/) untuk katalog lengkapnya.
 
 ## Tab CONFIG

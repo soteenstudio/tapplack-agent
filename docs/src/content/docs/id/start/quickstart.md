@@ -45,6 +45,19 @@ tapplack
 Anda akan melihat banner sesi yang menampilkan workspace, path konfigurasi, mode, perutean provider,
 dan agen yang aktif. Setelah itu muncul prompt.
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — READY</span>
+  </figcaption>
+  <img
+    src="/images/tui/session-ready.png"
+    alt="Sesi interaktif Tapplack dalam status READY, dengan tugas yang sudah diketik di bilah input."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 Ketik tugas yang konkret:
 
 ```text

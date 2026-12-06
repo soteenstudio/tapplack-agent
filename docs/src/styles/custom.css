@@ -195,6 +195,66 @@
 }
 
 /* -------------------------------------------------------------------------- */
+/* TUI screenshots: the same floating-window treatment as code blocks         */
+/* -------------------------------------------------------------------------- */
+
+.sl-markdown-content .tui-window {
+  position: relative;
+  margin: 1.35rem 0;
+  border: 1px solid var(--sl-color-hairline-light);
+  border-radius: 12px;
+  background: var(--sl-color-bg);
+  box-shadow: var(--mac-code-shadow);
+  overflow: hidden;
+  transition: box-shadow 160ms ease, border-color 160ms ease, transform 160ms ease;
+}
+
+.sl-markdown-content .tui-window:hover {
+  border-color: var(--sl-color-gray-5);
+  box-shadow: var(--mac-code-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.sl-markdown-content .tui-window > figcaption {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--mac-titlebar-height);
+  padding: 0 3.75rem;
+  background: var(--mac-titlebar-bg);
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+
+.sl-markdown-content .tui-window > figcaption::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 15px;
+  width: 10px;
+  height: 10px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow:
+    18px 0 0 #febc2e,
+    36px 0 0 #28c840;
+}
+
+.sl-markdown-content .tui-window__title {
+  color: var(--sl-color-gray-3);
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+}
+
+.sl-markdown-content .tui-window img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* -------------------------------------------------------------------------- */
 /* Motion: gentle page transitions and scroll reveals                         */
 /* -------------------------------------------------------------------------- */
 

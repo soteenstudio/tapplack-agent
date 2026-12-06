@@ -58,6 +58,19 @@ gate trustworthy: the thing you approved is the thing that runs.
 
 ## The approval prompt
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — approval</span>
+  </figcaption>
+  <img
+    src="/images/tui/approval-gate.png"
+    alt="The APPROVAL tab showing a blocked write_file action and the prompt to apply it or keep it pending."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 ```text
 Apply this exact action? [y/N]:
 ```

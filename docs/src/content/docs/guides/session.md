@@ -75,6 +75,19 @@ Type `/` and a suggestion list appears. <kbd>↑</kbd>/<kbd>↓</kbd> move the h
 <kbd>Esc</kbd> closes the list without clearing your text. Subcommands complete too, for example
 `/config se` → `/config set `.
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — /help</span>
+  </figcaption>
+  <img
+    src="/images/tui/session-help.png"
+    alt="The slash command suggestion list open above the input bar, showing /help and related commands."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 See [Slash commands](/reference/slash-commands/) for the full catalogue.
 
 ## The CONFIG tab

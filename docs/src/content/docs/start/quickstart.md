@@ -45,6 +45,19 @@ tapplack
 You get a session banner showing the workspace, config path, mode, provider routing, and the
 active agents. Then you get a prompt.
 
+<figure class="tui-window">
+  <figcaption>
+    <span class="tui-window__title">tapplack — READY</span>
+  </figcaption>
+  <img
+    src="/images/tui/session-ready.png"
+    alt="The Tapplack interactive session in the READY state, with a task typed into the input bar."
+    width="1108"
+    height="558"
+    decoding="async"
+  />
+</figure>
+
 Type a concrete task:
 
 ```text
