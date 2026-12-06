@@ -1,5 +1,5 @@
 {
-  "name": "tapplack-agent",
+  "name": "@tapplack-ai/tapplack-agent",
   "version": "0.0.0",
   "description": "Tapplack Agent — a colorful terminal command center for a multi-agent AI company.",
   "type": "module",
