@@ -175,7 +175,6 @@ Direktori bin global tidak ada di `PATH`.
 
 - npm: periksa `npm bin -g` (npm lama) atau `npm prefix -g`.
 - pnpm: jalankan `pnpm setup` dan mulai ulang shell.
-- Checkout sumber: jalankan `pnpm run setup` lagi untuk membangun ulang dan menautkan ulang.
 
 ## Rilis dan dokumentasi
 

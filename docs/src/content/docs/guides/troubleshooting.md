@@ -171,7 +171,6 @@ The global bin directory is not on `PATH`.
 
 - npm: check `npm bin -g` (older npm) or `npm prefix -g`.
 - pnpm: run `pnpm setup` and restart the shell.
-- Source checkout: run `pnpm run setup` again to rebuild and relink.
 
 ## Release and docs
 

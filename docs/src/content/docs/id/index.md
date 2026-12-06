@@ -3,7 +3,7 @@ title: Tapplack Agent
 description: Dokumentasi penggunaan Tapplack Agent — pusat perintah terminal untuk tugas perangkat lunak berbantuan AI.
 template: splash
 hero:
-  tagline: Pusat perintah terminal untuk tugas perangkat lunak. Satu agen yang dapat dikonfigurasi secara default, alur kerja multi-agen saat Anda memintanya, alat nyata di dalam workspace yang terbatas, dan artefak Markdown/JSON yang benar-benar bisa Anda baca.
+  tagline: "Agent open source untuk tugas perangkat lunak: satu agen secara default, pipeline multi-agen saat Anda membutuhkannya, dan hampir semuanya dapat dikonfigurasi dari satu file JSON."
   actions:
     - text: Pasang
       link: /id/start/install/

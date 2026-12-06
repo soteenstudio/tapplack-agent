@@ -4,7 +4,7 @@ description: Pasang Tapplack Agent secara global, tambahkan kunci provider, dan 
 ---
 
 Tapplack Agent adalah CLI Node.js. Ia membutuhkan **Node.js 20 atau lebih baru**. Pasang secara
-global, atau jalankan dari salinan repositori jika Anda ingin mengubahnya.
+global dengan npm.
 
 ## Kebutuhan
 
@@ -36,22 +36,6 @@ tapplack --version
 `pnpm add -g @tapplack-ai/tapplack-agent` bekerja dengan cara yang sama. Jika Anda memakai pnpm,
 pastikan direktori bin global ada di `PATH` Anda (`pnpm setup` mencetak baris yang perlu ditambahkan).
 :::
-
-## Pasang dari sumber
-
-Gunakan cara ini jika Anda sedang mengembangkan atau ingin mengunci ke salinan repositori tertentu.
-
-```bash
-git clone https://github.com/soteenstudio/atma-agent.git
-cd atma-agent
-pnpm install
-pnpm run setup   # builds the bundle, then runs pnpm link --global
-```
-
-`pnpm run setup` menjalankan `pnpm install`, membangun `dist/index.js`, dan menautkan `tapplack`
-secara global. Setelah itu perintahnya berperilaku sama seperti instalasi npm.
-
-Jika Anda ingin mengerjakan situs dokumentasi, lihat [paket docs](/id/start/install/#documentation-site).
 
 ## Tambahkan kunci provider
 
@@ -117,36 +101,13 @@ tapplack config path     # print the active config path
 Semua path relatif terhadap direktori tempat Anda menjalankan `tapplack`, kecuali dikonfigurasi
 lain.
 
-## Situs dokumentasi
-
-Dokumentasi berada di direktori `docs/` sebagai paket mandiri [Astro](https://astro.build) +
-[Starlight](https://starlight.astro.build). Untuk menjalankannya secara lokal:
-
-```bash
-cd docs
-pnpm install --ignore-workspace
-pnpm dev
-```
-
-`pnpm build` menghasilkan situs statis di `docs/dist`, yang dapat disebarkan ke Vercel atau host
-statis mana pun.
-
 ## Peningkatan versi
-
-Untuk instalasi npm global:
 
 ```bash
 npm update -g @tapplack-ai/tapplack-agent
 ```
 
-Untuk salinan sumber, tarik dan bangun ulang:
-
-```bash
-git pull
-pnpm run setup
-```
-
-File konfigurasi Anda berada di luar repositori, jadi peningkatan versi tidak pernah menyentuh
+File konfigurasi Anda berada di luar paket, jadi peningkatan versi tidak pernah menyentuh
 pengaturan Anda.
 
 ## Selanjutnya

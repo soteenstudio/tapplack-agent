@@ -3,7 +3,7 @@ title: Tapplack Agent
 description: Usage documentation for Tapplack Agent — a terminal command center for AI-assisted software tasks.
 template: splash
 hero:
-  tagline: A terminal command center for software tasks. One configurable agent by default, a multi-agent pipeline when you ask for one, real tools inside a confined workspace, and Markdown/JSON artifacts you can actually read.
+  tagline: "An open-source agent for software tasks: one agent by default, a multi-agent pipeline when you need one, and nearly everything configurable from a single JSON file."
   actions:
     - text: Install
       link: /start/install/

@@ -3,8 +3,7 @@ title: Install
 description: Install Tapplack Agent globally, add a provider key, and verify the CLI.
 ---
 
-Tapplack Agent is a Node.js CLI. It needs **Node.js 20 or newer**. Install it globally, or run it
-from a checkout if you want to modify it.
+Tapplack Agent is a Node.js CLI. It needs **Node.js 20 or newer**. Install it globally with npm.
 
 ## Requirements
 
@@ -36,22 +35,6 @@ tapplack --version
 `pnpm add -g @tapplack-ai/tapplack-agent` works the same way. If you use pnpm, make sure the global
 bin directory is on your `PATH` (`pnpm setup` prints the line to add).
 :::
-
-## Install from source
-
-Use this if you are developing or want to pin to a checkout.
-
-```bash
-git clone https://github.com/soteenstudio/atma-agent.git
-cd atma-agent
-pnpm install
-pnpm run setup   # builds the bundle, then runs pnpm link --global
-```
-
-`pnpm run setup` runs `pnpm install`, builds `dist/index.js`, and links `tapplack` globally. After
-that the command behaves like the npm install.
-
-To work on the documentation site instead, see [the docs package](/start/install/#documentation-site).
 
 ## Add a provider key
 
@@ -115,36 +98,13 @@ tapplack config path     # print the active config path
 
 All paths are relative to the directory you launch `tapplack` from, unless configured otherwise.
 
-## Documentation site
-
-The docs live in the `docs/` directory as a standalone [Astro](https://astro.build) +
-[Starlight](https://starlight.astro.build) package. To run them locally:
-
-```bash
-cd docs
-pnpm install --ignore-workspace
-pnpm dev
-```
-
-`pnpm build` produces a static site in `docs/dist`, which can be deployed to Vercel or any static
-host.
-
 ## Upgrade
-
-For a global npm install:
 
 ```bash
 npm update -g @tapplack-ai/tapplack-agent
 ```
 
-For a source checkout, pull and rebuild:
-
-```bash
-git pull
-pnpm run setup
-```
-
-Your config file is outside the repository, so upgrading never touches your settings.
+Your config file lives outside the package, so upgrading never touches your settings.
 
 ## Next
 
