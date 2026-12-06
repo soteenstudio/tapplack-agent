@@ -84,7 +84,7 @@ Type `/` and a suggestion list appears. <kbd>↑</kbd>/<kbd>↓</kbd> move the h
       src="/images/tui/session-help.png"
       alt="The slash command suggestion list open above the input bar, showing /help and related commands."
       width="1108"
-      height="558"
+      height="554"
       decoding="async"
     />
   </a>

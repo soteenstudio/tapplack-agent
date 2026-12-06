@@ -54,7 +54,7 @@ active agents. Then you get a prompt.
       src="/images/tui/session-ready.png"
       alt="The Tapplack interactive session in the READY state, with a task typed into the input bar."
       width="1108"
-      height="558"
+      height="554"
       decoding="async"
     />
   </a>

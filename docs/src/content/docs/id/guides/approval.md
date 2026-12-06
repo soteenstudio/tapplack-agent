@@ -69,7 +69,7 @@ Itulah yang membuat gerbang ini dapat dipercaya: hal yang Anda setujui adalah ha
       src="/images/tui/approval-gate.png"
       alt="Tab APPROVAL menampilkan tindakan write_file yang diblokir dan prompt untuk menerapkannya atau membiarkannya tertunda."
       width="1108"
-      height="558"
+      height="554"
       decoding="async"
     />
   </a>

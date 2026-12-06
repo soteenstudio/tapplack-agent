@@ -84,7 +84,7 @@ dilengkapi, misalnya `/config se` → `/config set `.
       src="/images/tui/session-help.png"
       alt="Daftar saran perintah slash terbuka di atas bilah input, menampilkan /help dan perintah terkait."
       width="1108"
-      height="558"
+      height="554"
       decoding="async"
     />
   </a>
