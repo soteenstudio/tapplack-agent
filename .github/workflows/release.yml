@@ -1,12 +1,23 @@
 name: Release
 
-# Every push to main publishes a new npm version and a GitHub release.
+# A push to main publishes a new npm version and a GitHub release, but only when
+# files that affect the package changed (see `paths`). Docs-only or workflow-only
+# pushes do not release; their commits are still covered by the next release's
+# compare link. A release can also be started by hand from the Actions tab
+# (manual runs ignore `paths`).
 # Versions look like v0.<year>.<n>, where <n> counts up with each release of that
 # year (v0.2026.1, v0.2026.2, ...). The number is derived from existing git tags,
 # so package.json never needs a version bump and CI never commits to main.
 on:
   push:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'bin/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'tsdown.config.ts'
+      - 'tsconfig.json' # affects the build output
   workflow_dispatch:
 
 # One release at a time, so two quick pushes can never pick the same number.
