@@ -5,6 +5,7 @@ name: Release
 # pushes do not release; their commits are still covered by the next release's
 # compare link. A release can also be started by hand from the Actions tab
 # (manual runs ignore `paths`).
+# Publishing uses npm Trusted Publishing (OIDC): no npm token is stored anywhere.
 # Versions look like v0.<year>.<n>, where <n> counts up with each release of that
 # year (v0.2026.1, v0.2026.2, ...). The number is derived from existing git tags,
 # so package.json never needs a version bump and CI never commits to main.
@@ -27,7 +28,7 @@ concurrency:
 
 permissions:
   contents: write # push the version tag and create the GitHub release
-  id-token: write # npm provenance
+  id-token: write # OIDC: lets npm trust this workflow (and signs provenance)
 
 jobs:
   release:
@@ -43,9 +44,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22 # trusted publishing needs Node >= 22.14
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm >= 11.5.1; the npm bundled with Node 22 is older.
+      - run: npm install -g npm@^11.5.1
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -76,7 +79,8 @@ jobs:
           npm pkg set version="$VERSION"
           npm publish --access public
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # No NODE_AUTH_TOKEN on purpose: npm detects the GitHub OIDC environment
+          # and exchanges it for a short-lived publish token.
           # Provenance is only supported for public repositories.
           NPM_CONFIG_PROVENANCE: ${{ github.event.repository.private == false }}
 
@@ -85,8 +89,6 @@ jobs:
       # was lost), keep the tag: re-using the number would make every later run fail.
       - name: Release the tag again if nothing was published
         if: failure() && steps.publish.outcome == 'failure'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           name=$(npm pkg get name | tr -d '"')
           if npm view "${name}@${VERSION}" version 2>/dev/null | grep -q .; then
