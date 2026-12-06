@@ -22,9 +22,9 @@ tapplack start "add input validation to the JSON parser"
 
 ## Docs
 
-Documentation is built with Astro + Starlight under `docs/`.
+Check out the full usage guides, config options, and pipeline walkthroughs in the documentation:
 
-- Hosted docs: <https://tapplack-docs.vercel.app>
+- <https://tapplack-docs.vercel.app>
 
 ## Contributing
 
