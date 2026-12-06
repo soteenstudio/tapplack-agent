@@ -88,7 +88,7 @@ docs/                   Astro + Starlight documentation site
   ```
 
   Run `pnpm license:headers` after adding or renaming files. It strips an old license header and installs this one, while leaving documentation comments untouched. It is safe to run repeatedly. In files with a shebang, the header goes on the line after it.
-- Code outside `src/` keeps the short SPDX header: `//` for JS/TS, `#` for YAML, `/* ... */` for CSS, and `//` inside the `---` frontmatter of `.astro` files.
+- Only TypeScript files in `src/` carry a license header. Files elsewhere in the project do not need one.
 - Keep secrets out of the repository. Provider keys go in the global config or environment variables, and `.env` is gitignored.
 - `workspace/` is the only directory agents may write to, and `runs/` holds artifacts. Both are gitignored. Do not widen the command whitelist or workspace boundary in `src/tools/safety.ts` without a clear safety reason.
 - New runtime behavior gets a matching assertion in `scripts/selftest.ts` where possible. The suite must stay dependency-free and runnable without an API key.

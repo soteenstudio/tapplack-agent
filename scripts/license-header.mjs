@@ -1,6 +1,3 @@
-// Copyright 2026 SoTeen Studio
-// SPDX-License-Identifier: Apache-2.0
-
 /**
  * Install the project license header at the top of every TypeScript file in
  * `src/`. Existing license headers are removed first, so running this twice
