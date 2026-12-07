@@ -154,6 +154,14 @@ tapplack config show       # masked config, including agents' skill bindings
 Tabel skill menandai mode dan skill tersemat tiap agen, sehingga Anda dapat memastikan pengaturan
 efektif sebelum run.
 
+## Pembuatan skill mandiri
+
+Nonaktif secara default. Dengan `features.skillCreation.enabled: true`, agen boleh memanggil
+`create_skill` dengan nama, deskripsi, dan instruksi. Draf di-parse, duplikat ditolak jika `dedupe`
+aktif, dan file yang ditulis di `~/.tapplack/skills/<id>/SKILL.md` dibaca ulang serta di-parse lagi
+sebelum skill diterima. Skill yang sempit dan jelas lebih aman daripada aturan umum dari satu kasus.
+Lihat [File konfigurasi](/id/reference/config/).
+
 ## Berbagi skill
 
 Skill adalah Markdown biasa, sehingga dapat ditinjau dan diberi versi seperti kode. Untuk penggunaan

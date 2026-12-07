@@ -127,6 +127,14 @@ the preview and either apply that exact action or keep it pending for `/apply`.
 Applying does not re-run the agent — it executes the reviewed action only. This is what makes the
 gate trustworthy. See [Human approval](/guides/approval/).
 
+## Local learning
+
+Successful runs leave short, time-weighted notes at `~/.tapplack/learning.json`. The strongest notes
+are injected into later runs as a compact `LOCAL LEARNING` block. Notes lose weight with age and are
+dropped after `features.learning.maxAgeDays`; `maxEntries` caps the store. Failed, aborted and pending
+runs teach nothing. Use `/learn` to inspect the store and `/learn reset` to forget everything. See
+[Config file](/reference/config/) for the settings.
+
 ## Configuration layers
 
 For every setting the resolution order is:

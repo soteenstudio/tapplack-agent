@@ -183,6 +183,20 @@ before every delegate.
 Here the engineer must ask before writing or running anything (`autoApply: false`), while planning
 and review use no side effects at all.
 
+## Subagent delegation
+
+Disabled by default, like multi mode. With `features.delegation.enabled: true`, a manager can call
+`delegate` with an agent id, a task and optional context. `maxDepth` prevents grandchildren and
+`maxCalls` caps subagent calls for the run. Writes share a lock so two workers cannot overwrite the
+same file, and each subagent logs to its own scope plus a `sub-<depth>-<agent>.md` artifact. With
+`skipSimple` on, chat, meta, question and vague input never offer the tool.
+
+## Independent verification
+
+With `features.independentVerification` on, prefer a reviewer other than the producer. The built-in
+`qa_reviewer` is the independent verifier in multi mode: it reads actual files and runs actual
+commands instead of trusting a stage summary.
+
 ## Next
 
 - [Agents](/guides/agents/) — define the workers.

@@ -140,6 +140,14 @@ the agent, or keep the workspace disposable.
 `auto` skill mode enables auto-apply: the agent chooses knowledge and applies actions. Use the
 combination that matches how much you trust the agent for that task.
 
+## Bounded questions
+
+An agent may ask one bounded question through `ask_user` when it cannot verify a decision itself.
+`maxQuestions`, `maxOptions` and `timeoutMs` keep it short, and blank or timed-out input uses
+`defaultAnswer`. In a pipe, CI, or a run started with `tapplack start --unattended "..."`, the default
+is used immediately; nothing waits for a human. Prefer reading code and docs over asking. See
+[Config file](/reference/config/).
+
 ## Next
 
 - [Safety and permissions](/guides/safety/) — the enforced boundaries.

@@ -153,6 +153,14 @@ tapplack config show       # masked config, including agents' skill bindings
 The skills table marks each agent's mode and pinned skills, so you can confirm the effective setup
 before a run.
 
+## Autonomous skill creation
+
+Disabled by default. With `features.skillCreation.enabled: true`, an agent may call `create_skill`
+with a name, description and instructions. The draft is parsed, duplicates are refused when `dedupe`
+is on, and the written file at `~/.tapplack/skills/<id>/SKILL.md` is re-read and parsed again before
+the skill is accepted. Narrow, well-described skills are safer than general rules inferred from one
+case. See [Config file](/reference/config/).
+
 ## Sharing skills
 
 Skills are plain Markdown, so they review and version like code. For team use, commit them under

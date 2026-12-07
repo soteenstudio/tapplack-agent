@@ -188,6 +188,21 @@ diperiksa sebelum setiap delegasi.
 Di sini insinyur harus meminta izin sebelum menulis atau menjalankan apa pun (`autoApply: false`),
 sementara perencanaan dan tinjauan sama sekali tidak memakai efek samping.
 
+## Delegasi subagen
+
+Nonaktif secara default, seperti mode multi. Dengan `features.delegation.enabled: true`, agen
+pengelola boleh memanggil `delegate` dengan id agen, tugas, dan konteks opsional. `maxDepth` melarang
+cucu dan `maxCalls` membatasi panggilan subagen per run. Penulisan memakai kunci bersama sehingga dua
+pekerja tidak bisa menimpa file yang sama; setiap subagen mencatat ke scope sendiri dan artefak
+`sub-<depth>-<agent>.md`. Jika `skipSimple` aktif, chat, meta, pertanyaan, dan input samar tidak
+menawarkan alat ini.
+
+## Verifikasi independen
+
+Dengan `features.independentVerification` aktif, utamakan peninjau selain pembuatnya. `qa_reviewer`
+bawaan adalah verifikator independen dalam mode multi: ia membaca berkas sungguhan dan menjalankan
+perintah sungguhan, bukan mempercayai ringkasan tahap sebelumnya.
+
 ## Selanjutnya
 
 - [Agen](/id/guides/agents/) — definisikan para pekerja.

@@ -133,6 +133,15 @@ membiarkannya pending untuk `/apply`.
 Menerapkan tidak menjalankan ulang agen — ia hanya mengeksekusi tindakan yang telah ditinjau. Inilah
 yang membuat gerbang ini dapat dipercaya. Lihat [Persetujuan manusia](/id/guides/approval/).
 
+## Pembelajaran lokal
+
+Run yang berhasil menyimpan catatan pendek berbobot waktu di `~/.tapplack/learning.json`. Catatan
+terkuat disuntikkan ke run berikutnya sebagai blok `LOCAL LEARNING` ringkas. Catatan kehilangan bobot
+seiring usia dan dibuang setelah `features.learning.maxAgeDays`; `maxEntries` membatasi jumlahnya.
+Run yang gagal, dibatalkan, atau menunggu persetujuan tidak mengajar apa pun. Gunakan `/learn` untuk
+melihat isinya dan `/learn reset` untuk melupakannya. Lihat [File konfigurasi](/id/reference/config/)
+untuk setelannya.
+
 ## Lapisan konfigurasi
 
 Untuk setiap pengaturan, urutan resolusinya adalah:

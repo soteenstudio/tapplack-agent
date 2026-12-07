@@ -142,6 +142,14 @@ meninjau tindakan. Mode skill `auto` mengaktifkan penerapan otomatis: agen memil
 menerapkan tindakan. Gunakan kombinasi yang sesuai dengan seberapa besar Anda mempercayai agen untuk
 tugas itu.
 
+## Pertanyaan terbatas
+
+Agen boleh mengajukan satu pertanyaan terbatas lewat `ask_user` saat tidak bisa memverifikasi sendiri
+sebuah keputusan. `maxQuestions`, `maxOptions`, dan `timeoutMs` menjaganya tetap singkat; jawaban
+kosong atau timeout memakai `defaultAnswer`. Di pipe, CI, atau run yang dimulai dengan
+`tapplack start --unattended "..."`, default dipakai segera dan tidak ada yang menunggu manusia.
+Utamakan membaca kode dan dokumentasi daripada bertanya. Lihat [File konfigurasi](/id/reference/config/).
+
 ## Selanjutnya
 
 - [Keamanan dan izin](/id/guides/safety/) — batas yang ditegakkan.

@@ -98,11 +98,6 @@ export default defineConfig({
               slug: 'guides/approval',
             },
             {
-              label: 'v0.2026.2 features',
-              translations: { id: 'Fitur v0.2026.2' },
-              slug: 'guides/v0-2026-2',
-            },
-            {
               label: 'Configuration',
               translations: { id: 'Konfigurasi' },
               slug: 'guides/configuration',
