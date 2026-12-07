@@ -120,7 +120,7 @@ export interface TuiState {
   /** When false, events do not move the active view automatically. */
   autoView: boolean;
   /** Config editor state (CONFIG view). */
-  configSection: 'providers' | 'agents' | 'runtime';
+  configSection: 'providers' | 'agents' | 'runtime' | 'features';
   configIndex: number;
   configEditing: boolean;
   configEditKey?: string;
@@ -334,7 +334,7 @@ export class ViewStore {
   /* Config editor                                                              */
   /* -------------------------------------------------------------------------- */
 
-  setConfigSection(section: 'providers' | 'agents' | 'runtime'): void {
+  setConfigSection(section: 'providers' | 'agents' | 'runtime' | 'features'): void {
     this.stateValue.configSection = section;
     this.stateValue.configIndex = 0;
   }

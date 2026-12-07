@@ -496,10 +496,11 @@ export class TuiSession {
         return;
       }
       if (key.type === 'left' || key.type === 'right') {
-        const sections: ('providers' | 'agents' | 'runtime')[] = [
+        const sections: ('providers' | 'agents' | 'runtime' | 'features')[] = [
           'providers',
           'agents',
           'runtime',
+          'features',
         ];
         const curSection = this.store.state.configSection ?? 'providers';
         const cur = sections.indexOf(curSection);
@@ -747,6 +748,36 @@ export class TuiSession {
         }
         push("");
         push("Tip: edit agent provider/model/autoApply/skillMode.");
+      } else if (section === "features") {
+        const f = cfg.features;
+        push("--- FEATURES: LEARNING ---");
+        push(kv("features.learning.enabled", String(f.learning.enabled)));
+        push(kv("features.learning.maxEntries", String(f.learning.maxEntries)));
+        push(kv("features.learning.maxAgeDays", String(f.learning.maxAgeDays)));
+        push(kv("features.learning.contextChars", String(f.learning.contextChars)));
+        push(kv("features.learning.path", f.learning.path ?? "(default)"));
+        push("");
+        push("--- FEATURES: SKILL CREATION ---");
+        push(kv("features.skillCreation.enabled", String(f.skillCreation.enabled)));
+        push(kv("features.skillCreation.verify", String(f.skillCreation.verify)));
+        push(kv("features.skillCreation.dedupe", String(f.skillCreation.dedupe)));
+        push("");
+        push("--- FEATURES: DELEGATION ---");
+        push(kv("features.delegation.enabled", String(f.delegation.enabled)));
+        push(kv("features.delegation.maxDepth", String(f.delegation.maxDepth)));
+        push(kv("features.delegation.maxCalls", String(f.delegation.maxCalls)));
+        push(kv("features.delegation.skipSimple", String(f.delegation.skipSimple)));
+        push("");
+        push("--- FEATURES: INTERVENTION ---");
+        push(kv("features.intervention.enabled", String(f.intervention.enabled)));
+        push(kv("features.intervention.maxQuestions", String(f.intervention.maxQuestions)));
+        push(kv("features.intervention.maxOptions", String(f.intervention.maxOptions)));
+        push(kv("features.intervention.timeoutMs", String(f.intervention.timeoutMs)));
+        push(kv("features.intervention.defaultAnswer", f.intervention.defaultAnswer));
+        push("");
+        push(kv("features.independentVerification", String(f.independentVerification)));
+        push("");
+        push("Tip: edit any FEATURES line; left/right switches section.");
       } else {
         // runtime + company
         push(kv("COMPANY.name", cfg.company.name));
@@ -859,6 +890,32 @@ export class TuiSession {
             }
           }
         }
+      } else if (section === "features") {
+        const f = cfg.features;
+        const bool = (): boolean => value === "true";
+        const num = (fallback: number): number => {
+          const parsed = Number(value);
+          return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : fallback;
+        };
+
+        if (key === "features.learning.enabled") f.learning.enabled = bool();
+        else if (key === "features.learning.maxEntries") f.learning.maxEntries = Math.max(1, num(f.learning.maxEntries));
+        else if (key === "features.learning.maxAgeDays") f.learning.maxAgeDays = Math.max(1, num(f.learning.maxAgeDays));
+        else if (key === "features.learning.contextChars") f.learning.contextChars = num(f.learning.contextChars);
+        else if (key === "features.learning.path") f.learning.path = !value || value === "(default)" ? undefined : value;
+        else if (key === "features.skillCreation.enabled") f.skillCreation.enabled = bool();
+        else if (key === "features.skillCreation.verify") f.skillCreation.verify = bool();
+        else if (key === "features.skillCreation.dedupe") f.skillCreation.dedupe = bool();
+        else if (key === "features.delegation.enabled") f.delegation.enabled = bool();
+        else if (key === "features.delegation.maxDepth") f.delegation.maxDepth = Math.min(3, num(f.delegation.maxDepth));
+        else if (key === "features.delegation.maxCalls") f.delegation.maxCalls = Math.max(1, num(f.delegation.maxCalls));
+        else if (key === "features.delegation.skipSimple") f.delegation.skipSimple = bool();
+        else if (key === "features.intervention.enabled") f.intervention.enabled = bool();
+        else if (key === "features.intervention.maxQuestions") f.intervention.maxQuestions = num(f.intervention.maxQuestions);
+        else if (key === "features.intervention.maxOptions") f.intervention.maxOptions = Math.max(2, Math.min(6, num(f.intervention.maxOptions)));
+        else if (key === "features.intervention.timeoutMs") f.intervention.timeoutMs = num(f.intervention.timeoutMs);
+        else if (key === "features.intervention.defaultAnswer") f.intervention.defaultAnswer = value;
+        else if (key === "features.independentVerification") f.independentVerification = bool();
       } else {
         // runtime / company
         const dot = key.indexOf(".");

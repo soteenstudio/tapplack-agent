@@ -26,6 +26,7 @@ import { createSkill } from '../src/skills/create.js';
 import { renderRunSummary, renderTaskReceipt } from '../src/cli/report.js';
 import { setAgentSkillMode } from '../src/cli/skills.command.js';
 import { loadCompanyConfig } from '../src/config/company.config.js';
+import { loadTapplackConfig } from '../src/config/tapplack.config.js';
 import { withRetry } from '../src/utils/retry.js';
 import {
   buildSkillRegistry,
@@ -1783,6 +1784,40 @@ async function main(): Promise<void> {
       'default',
     );
     check('bounded wait resolves with a default instead of hanging', timedOut === 'default');
+
+    const tui = new TuiSession({
+      enabled: false,
+      out: () => undefined,
+      columns: () => 80,
+      rows: () => 24,
+      now: () => 0,
+    });
+    const tuiConfig = tui as unknown as {
+      store: { setConfigSection(section: string): void; state: { configLines: string[] } };
+      loadConfig(): void;
+      saveConfigField(key: string, value: string): void;
+    };
+    tuiConfig.store.setConfigSection('features');
+    tuiConfig.loadConfig();
+    check(
+      'TUI features section lists the delegation budget',
+      tuiConfig.store.state.configLines.some((line) => line.includes('features.delegation.maxCalls')),
+      String(tuiConfig.store.state.configLines.length),
+    );
+    tuiConfig.saveConfigField('features.skillCreation.enabled', 'true');
+    tuiConfig.saveConfigField('features.delegation.enabled', 'true');
+    tuiConfig.saveConfigField('features.delegation.maxCalls', '2');
+    tuiConfig.saveConfigField('features.intervention.enabled', 'true');
+    const savedFeatures = loadTapplackConfig({ fresh: true }).config.features;
+    check(
+      'TUI writes feature flags to the config file',
+      savedFeatures.skillCreation.enabled &&
+        savedFeatures.delegation.enabled &&
+        savedFeatures.delegation.maxCalls === 2 &&
+        savedFeatures.intervention.enabled,
+      JSON.stringify(savedFeatures),
+    );
+    tui.dispose();
 
     await rm(featureRoot, { recursive: true, force: true });
   }

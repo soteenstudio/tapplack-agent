@@ -38,7 +38,7 @@ sehingga konten tidak pernah terdorong keluar layar.
 | **EXECUTION** | Aktivitas alat dan runner perintah secara langsung. |
 | **APPROVAL** | Tindakan gerbang manusia yang pending, beserta pratinjaunya. |
 | **LOGS** | Inspektur log dan error sementara yang dapat digulir. |
-| **CONFIG** | Editor di dalam terminal untuk provider, agen, dan runtime. |
+| **CONFIG** | Editor di dalam terminal untuk provider, agen, runtime, dan fitur. |
 | **MENU** | Pemilih pintasan / tampilan. |
 
 Pindah tab dengan <kbd>Tab</kbd> dan <kbd>Shift+Tab</kbd>, atau lompat langsung dengan
@@ -94,8 +94,11 @@ Lihat [Perintah slash](/id/reference/slash-commands/) untuk katalog lengkapnya.
 
 ## Tab CONFIG
 
-Tab CONFIG adalah editor untuk file JSON global, dikelompokkan menjadi **providers**, **agents**, dan
-**runtime**.
+Tab CONFIG adalah editor untuk file JSON global, dikelompokkan menjadi **providers**, **agents**,
+**runtime**, dan **features**. Bagian features memuat pengaturan pembelajaran, pembuatan skill,
+delegasi, dan intervensi, termasuk `features.skillCreation.enabled`,
+`features.delegation.enabled`, `features.delegation.maxCalls`, dan
+`features.intervention.enabled`.
 
 | Tombol | Aksi |
 | --- | --- |

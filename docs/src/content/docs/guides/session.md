@@ -38,7 +38,7 @@ kept, so content is never pushed off-screen.
 | **EXECUTION** | Live tool and command runner activity. |
 | **APPROVAL** | The pending human-gate action, with a preview. |
 | **LOGS** | Scrollable log and temporary error inspector. |
-| **CONFIG** | An in-terminal editor for providers, agents, and runtime. |
+| **CONFIG** | An in-terminal editor for providers, agents, runtime, and features. |
 | **MENU** | A shortcut / view picker. |
 
 Switch tabs with <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>, or jump directly with <kbd>1</kbd>–<kbd>6</kbd>.
@@ -94,8 +94,11 @@ See [Slash commands](/reference/slash-commands/) for the full catalogue.
 
 ## The CONFIG tab
 
-The CONFIG tab is an editor for the global JSON file, grouped into **providers**, **agents**, and
-**runtime**.
+The CONFIG tab is an editor for the global JSON file, grouped into **providers**, **agents**,
+**runtime**, and **features**. The features section exposes learning, skill creation, delegation and
+intervention settings, including `features.skillCreation.enabled`,
+`features.delegation.enabled`, `features.delegation.maxCalls`, and
+`features.intervention.enabled`.
 
 | Key | Action |
 | --- | --- |
