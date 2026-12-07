@@ -29,6 +29,7 @@
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Agent, clamp } from './agent.js';
 import type { AgentRunRecord } from './agent.js';
@@ -36,6 +37,12 @@ import { createToolRegistry } from '../tools/index.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
 import { extractJson } from '../utils/json.js';
 import { ProviderChainError } from '../utils/errors.js';
+import { createDelegateTool, WriteMutex } from './delegation.js';
+import type { DelegateHandler } from './delegation.js';
+import { createAskUserTool } from './intervention.js';
+import { LearningStore } from './learning.js';
+import { createSkill } from '../skills/create.js';
+import { classifyIntent } from './intent.js';
 import type {
   AgentMode,
   CompanyConfig,
@@ -60,6 +67,8 @@ export interface OrchestratorOptions {
   onToolOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Directory where error log files are written. */
   errorLogsDir?: string;
+  /** v0.2026.2: how the CLI presents a bounded question to the operator. */
+  askUser?: (question: string, options: string[]) => Promise<string>;
 }
 
 export interface StageResult {
@@ -93,6 +102,10 @@ export interface RunReport {
   pendingApproval: PendingApproval | null;
   /** Paths to temp files containing error logs from failed attempts. */
   errorLogPaths: string[];
+  /** v0.2026.2 observability. */
+  subagentCalls?: number;
+  skillsCreated?: string[];
+  interventions?: number;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -152,6 +165,9 @@ export class Orchestrator {
   private readonly onFileChange: ((event: FileChangeEvent) => void) | undefined;
   private readonly onToolOutput: ((stream: 'stdout' | 'stderr', chunk: string) => void) | undefined;
   private readonly errorLogsDir: string | undefined;
+  private readonly askUser: ((question: string, options: string[]) => Promise<string>) | undefined;
+  /** Shared write lock used by agents, subagents and human apply. */
+  readonly writeMutex = new WriteMutex();
 
   constructor(options: OrchestratorOptions) {
     this.config = options.config;
@@ -162,6 +178,7 @@ export class Orchestrator {
     this.onFileChange = options.onFileChange;
     this.onToolOutput = options.onToolOutput;
     this.errorLogsDir = options.errorLogsDir;
+    this.askUser = options.askUser;
   }
 
   /** Entry point: run the configured workflow for a task and return the report. */
@@ -185,19 +202,135 @@ export class Orchestrator {
     const stages: StageResult[] = [];
     const incidents: string[] = [];
     let agentCalls = 0;
+    let subagentCalls = 0;
+    let questions = 0;
+    const skillsCreated: string[] = [];
 
     // Caps shared by every stage; a leaked loop in one agent cannot starve the rest.
     const callCap = this.runtime.maxAgentCallsPerRun;
+    const features = this.config.features;
 
-    const invokeAgent: InvokeAgent = async (roleId, brief, context, signal) => {
+    // v0.2026.2: local learning survives across runs on this device and decays
+    // with age so an early wrong pattern does not become a permanent rule.
+    const learning = new LearningStore(features.learning);
+    learning.load();
+    const learningContext = learning.context();
+    const skillsDir = join(homedir(), '.tapplack', 'skills');
+
+    const intent = classifyIntent(task).kind;
+    const simpleIntent = ['chat', 'meta', 'question', 'vague'].includes(intent);
+    const delegationAllowed =
+      features.delegation.enabled && !(features.delegation.skipSimple && simpleIntent);
+
+    const registry: Record<string, import('../types.js').SkillDefinition> = {
+      ...this.config.skills,
+    };
+
+    const takeCall = (): boolean => {
+      if (subagentCalls >= features.delegation.maxCalls) return false;
+      subagentCalls += 1;
+      return true;
+    };
+    const takeQuestion = (): boolean => {
+      if (questions >= features.intervention.maxQuestions) return false;
+      questions += 1;
+      return true;
+    };
+
+    const invokeAtDepth = async (
+      roleId: RoleId,
+      brief: string,
+      context: string | undefined,
+      signal: AbortSignal,
+      depth: number,
+      errorLogPaths?: string[],
+    ): Promise<AgentRunRecord> => {
       if (agentCalls >= callCap) {
         throw new Error(`Agent call cap reached (${callCap}); refusing further delegation`);
       }
       agentCalls += 1;
 
       const role = this.requireRole(roleId);
-      const stageLogger = this.logger.child(roleId);
-      stageLogger.info(`stage start - ${role.title}`);
+      const stageLogger = this.logger.child(depth > 0 ? `sub:${roleId}` : roleId);
+      stageLogger.info(`stage start - ${role.title}${depth > 0 ? ` (depth ${depth})` : ''}`);
+
+      const extraTools: Tool[] = [];
+
+      if (features.skillCreation.enabled && role.tools.length > 0) {
+        extraTools.push({
+          definition: {
+            name: 'create_skill',
+            description:
+              'Write a new reusable skill after verifying it is not a duplicate. Prefer narrow, well-described skills; never promote a one-off case into a general rule.',
+            parameters: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                description: { type: 'string' },
+                instructions: { type: 'string' },
+              },
+              required: ['name', 'description', 'instructions'],
+            },
+          },
+          async execute(args) {
+            const toolCallId =
+              typeof args['toolCallId'] === 'string' ? args['toolCallId'] : 'create_skill';
+            const result = createSkill(
+              {
+                name: typeof args['name'] === 'string' ? args['name'] : '',
+                description: typeof args['description'] === 'string' ? args['description'] : '',
+                instructions: typeof args['instructions'] === 'string' ? args['instructions'] : '',
+              },
+              registry,
+              skillsDir,
+              features.skillCreation,
+            );
+            if (result.ok && result.id && result.skill) {
+              skillsCreated.push(result.id);
+              registry[result.id] = result.skill;
+              stageLogger.success(`skill created - ${result.id}`);
+            }
+            return { toolCallId, name: 'create_skill', ok: result.ok, content: result.message };
+          },
+        });
+      }
+
+      if (delegationAllowed && role.tools.length > 0 && depth < features.delegation.maxDepth) {
+        const delegateHandler: DelegateHandler = async (request, childCtx, childDepth) => {
+          const childBrief = request.context
+            ? `${request.context}\n\n## TASK\n${request.task}`
+            : request.task;
+          const record = await invokeAtDepth(
+            request.agentId,
+            childBrief,
+            learningContext || undefined,
+            childCtx.signal,
+            childDepth,
+          );
+          stageLogger.info(`subagent finished - ${request.agentId} (depth ${childDepth})`);
+          await this.writeMutex.run(() =>
+            writeFile(
+              join(artifactsDir, `sub-${childDepth}-${request.agentId}.md`),
+              renderStage({ role: record.role, title: record.title, record }),
+              'utf8',
+            ),
+          );
+          return {
+            ok: record.finishReason !== 'approval_pending',
+            text: record.output,
+          };
+        };
+        extraTools.push(
+          createDelegateTool({ settings: features.delegation, handler: delegateHandler, takeCall }),
+        );
+      }
+
+      const ask =
+        this.askUser ??
+        (async () => features.intervention.defaultAnswer);
+      extraTools.push(
+        createAskUserTool({ settings: features.intervention, ask, takeQuestion }),
+      );
 
       const agent = new Agent(role, {
         company: this.config,
@@ -208,11 +341,19 @@ export class Orchestrator {
         ...(this.onFileChange ? { onFileChange: this.onFileChange } : {}),
         ...(this.onToolOutput ? { onToolOutput: this.onToolOutput } : {}),
         ...(this.errorLogsDir ? { errorLogsDir: this.errorLogsDir } : {}),
+        extraTools,
+        featureContext: {
+          depth,
+          callBudget: features.delegation.maxCalls - subagentCalls,
+          writeMutex: this.writeMutex,
+          askUser: this.askUser,
+        },
       });
 
+      const mergedContext = [context, learningContext].filter(Boolean).join('\n\n');
       return agent.invoke({
         brief,
-        ...(context ? { context } : {}),
+        ...(mergedContext ? { context: mergedContext } : {}),
         ...(appliedActions && appliedActions.length > 0 ? { appliedActions } : {}),
         ...(errorLogPaths && errorLogPaths.length > 0 ? { errorLogPaths } : {}),
         signal,
@@ -220,17 +361,22 @@ export class Orchestrator {
       });
     };
 
+    const invokeAgent: InvokeAgent = (roleId, brief, context, signal, errorLogPaths) =>
+      invokeAtDepth(roleId, brief, context, signal, 0, errorLogPaths);
+
     const checkpoint = async (stage: StageResult): Promise<void> => {
-      await writeFile(
-        join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.md`),
-        renderStage(stage),
-        'utf8',
-      );
-      await writeFile(
-        join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.json`),
-        JSON.stringify(stage, null, 2),
-        'utf8',
-      );
+      await this.writeMutex.run(async () => {
+        await writeFile(
+          join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.md`),
+          renderStage(stage),
+          'utf8',
+        );
+        await writeFile(
+          join(artifactsDir, `${String(stages.length).padStart(2, '0')}-${stage.role}.json`),
+          JSON.stringify(stage, null, 2),
+          'utf8',
+        );
+      });
     };
 
     const pushStage: PushStage = async (stage) => {
@@ -277,6 +423,17 @@ export class Orchestrator {
       ].join('\n');
     }
 
+    // Only successful runs teach the local store. Failed or blocked runs would
+    // otherwise teach the agent to repeat the same mistake.
+    if (
+      features.learning.enabled &&
+      !pendingApproval &&
+      incidents.length === 0 &&
+      lastStage?.record.output
+    ) {
+      learning.observe(task, lastStage.record.output, lastStage.role || this.config.singleAgent);
+    }
+
     const finishedAt = new Date().toISOString();
     const totals = stages.reduce(
       (acc, s) => ({
@@ -304,10 +461,15 @@ export class Orchestrator {
       reportPath,
       pendingApproval,
       errorLogPaths,
+      subagentCalls,
+      skillsCreated,
+      interventions: questions,
     };
 
-    await writeFile(reportPath, renderReport(report), 'utf8');
-    await writeFile(join(artifactsDir, 'run.json'), JSON.stringify(report, null, 2), 'utf8');
+    await this.writeMutex.run(async () => {
+      await writeFile(reportPath, renderReport(report), 'utf8');
+      await writeFile(join(artifactsDir, 'run.json'), JSON.stringify(report, null, 2), 'utf8');
+    });
 
     this.logger.success(`run ${runId} finished`, totals);
     return report;

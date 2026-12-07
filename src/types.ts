@@ -47,7 +47,10 @@ export type ToolName =
   | 'list_dir'
   | 'run_command'
   | 'web_search'
-  | 'web_fetch';
+  | 'web_fetch'
+  | 'create_skill'
+  | 'delegate'
+  | 'ask_user';
 
 /**
  * How an agent receives skills.
@@ -69,6 +72,65 @@ export interface SkillDefinition {
   source: 'config' | 'file' | 'builtin';
   /** Directory the skill was loaded from, when it came from disk. */
   dir?: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* v0.2026.2 feature settings                                                  */
+/* -------------------------------------------------------------------------- */
+
+export interface LearningSettings {
+  /** Keep local learning on the user's device. */
+  enabled: boolean;
+  /** Max remembered entries before the oldest/weakest are dropped. */
+  maxEntries: number;
+  /** Drop entries older than this many days. */
+  maxAgeDays: number;
+  /** Character budget for the context injected into a run. */
+  contextChars: number;
+  /** Optional override for the learning store path. */
+  path?: string;
+}
+
+export interface SkillCreationSettings {
+  /** Allow an agent to write a new skill on the user's device. */
+  enabled: boolean;
+  /** Re-read and parse the written file before accepting it. */
+  verify: boolean;
+  /** Refuse a skill whose normalized content matches an existing one. */
+  dedupe: boolean;
+}
+
+export interface DelegationSettings {
+  /** Allow a manager agent to call subagents. Opt-in, like multi mode. */
+  enabled: boolean;
+  /** Maximum child depth. 1 means managers may call workers, no grandchildren. */
+  maxDepth: number;
+  /** Maximum subagent calls across one orchestration. */
+  maxCalls: number;
+  /** Skip delegation for chat, meta, question and vague intents. */
+  skipSimple: boolean;
+}
+
+export interface InterventionSettings {
+  /** Allow an agent to ask a bounded question during a run. */
+  enabled: boolean;
+  /** Max questions per orchestration. */
+  maxQuestions: number;
+  /** Max answer options shown for one question. */
+  maxOptions: number;
+  /** If no answer arrives in time, use this instead of blocking. */
+  timeoutMs: number;
+  /** Answer used on timeout or blank input. */
+  defaultAnswer: string;
+}
+
+export interface FeatureSettings {
+  learning: LearningSettings;
+  skillCreation: SkillCreationSettings;
+  delegation: DelegationSettings;
+  intervention: InterventionSettings;
+  /** Prefer verification by a different role/provider than the producer. */
+  independentVerification: boolean;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -171,6 +233,16 @@ export interface ToolContext {
   onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Optional hook fired after a tool changes a file, before the result is returned. */
   onFileChange?: (change: FileChange) => void;
+  /** Subagent depth. 0 is the top-level agent. */
+  depth?: number;
+  /** Remaining subagent calls for this orchestration. */
+  callBudget?: number;
+  /** Serializes writes shared by agents and human apply. */
+  writeMutex?: {
+    run<T>(fn: () => Promise<T>): Promise<T>;
+  };
+  /** Bounded question hook supplied by the CLI/TUI. */
+  askUser?: (question: string, options: string[]) => Promise<string>;
 }
 
 export interface Tool {
@@ -311,6 +383,8 @@ export interface CompanyConfig {
   roles: Record<RoleId, RoleConfig>;
   /** Order in which the orchestrator walks the workflow. */
   workflowOrder: RoleId[];
+  /** v0.2026.2 opt-in/autonomous capabilities. */
+  features: FeatureSettings;
   runtime: RuntimeConfig;
 }
 

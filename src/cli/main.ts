@@ -27,6 +27,8 @@ import { stdin, stdout } from 'node:process';
 import { loadCompanyConfig } from '../config/company.config.js';
 import { getTapplackConfigPath, loadTapplackConfig } from '../config/tapplack.config.js';
 import { Orchestrator } from '../core/orchestrator.js';
+import { withTimeout } from '../core/intervention.js';
+import { LearningStore } from '../core/learning.js';
 import { classifyIntent } from '../core/intent.js';
 import { quickAnswer } from '../core/quick-answer.js';
 import { ProviderFactory } from '../providers/provider.factory.js';
@@ -183,7 +185,10 @@ async function startCommand(rawArgs: string[]): Promise<void> {
   const statusOnly = args.includes('--status');
   const doctor = args.includes('--doctor');
   const force = args.includes('--force');
-  const taskArgs = args.filter((arg) => !['--status', '--doctor', '--force'].includes(arg));
+  const unattended = args.includes('--unattended');
+  const taskArgs = args.filter((arg) =>
+    !['--status', '--doctor', '--force', '--unattended'].includes(arg),
+  );
   const inlineTask = taskArgs.join(' ').trim();
 
   const loaded = loadTapplackConfig();
@@ -229,6 +234,9 @@ async function startCommand(rawArgs: string[]): Promise<void> {
     onFileChange: streamFileChange,
     onToolOutput: streamToolOutput,
     errorLogsDir,
+    // A one-shot run has no interactive input channel. Bounded questions fall
+    // back to the configured safe default instead of waiting for a human.
+    askUser: async () => config.features.intervention.defaultAnswer,
   });
 
   if (inlineTask.length > 0) {
@@ -236,7 +244,7 @@ async function startCommand(rawArgs: string[]): Promise<void> {
     return;
   }
 
-  await repl(loaded.path, logger);
+  await repl(loaded.path, logger, unattended);
 }
 
 function printSessionHeader(
@@ -389,6 +397,7 @@ async function applyPendingAction(
   config: CompanyConfig,
   tools: ReturnType<typeof createToolRegistry>,
   inputControl?: InputControl,
+  writeMutex?: Orchestrator['writeMutex'],
 ): Promise<ApplyResult> {
   // Stop the interactive prompt from accepting/echoing input while the command
   // runs, so the "you ›" prompt cannot appear or stack mid-execution.
@@ -461,7 +470,9 @@ async function applyPendingAction(
       heartbeat.unref();
     }
 
-    const result = await executeTool(tool, 'manual-apply', pending.args, ctx);
+    const result = writeMutex
+      ? await writeMutex.run(() => executeTool(tool, 'manual-apply', pending.args, ctx))
+      : await executeTool(tool, 'manual-apply', pending.args, ctx);
     const elapsedMs = Date.now() - startedAt;
     const outcome = classifyCommandResult(result);
     const title = result.ok ? 'APPLIED' : outcome === 'timeout' ? 'APPLY TIMEOUT' : 'APPLY FAILED';
@@ -648,7 +659,7 @@ async function runTask(
   return null;
 }
 
-async function repl(configPath: string, logger: Logger): Promise<void> {
+async function repl(configPath: string, logger: Logger, unattended = false): Promise<void> {
   let config = loadCompanyConfig();
   let factory = new ProviderFactory(config);
 
@@ -658,12 +669,15 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
     : join(config.runtime.runsDir, 'error-logs');
   await mkdir(errorLogsDir, { recursive: true });
 
+  let askUserImpl: (question: string, options: string[]) => Promise<string> =
+    async () => config.features.intervention.defaultAnswer;
   let orchestrator = new Orchestrator({
     config,
     logger,
     onFileChange: streamFileChange,
     onToolOutput: streamToolOutput,
     errorLogsDir,
+    askUser: (question, options) => askUserImpl(question, options),
   });
 
   // Conversation context carried across tasks inside one REPL chat session.
@@ -697,6 +711,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
       onFileChange: streamFileChange,
       onToolOutput: streamToolOutput,
       errorLogsDir,
+      askUser: (question, options) => askUserImpl(question, options),
     });
     tools = createToolRegistry(config.runtime.allowNetworkTools);
     refreshTuiProvider();
@@ -953,7 +968,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
           writeOut(`${paint('PENDING', 'bold', 'yellow')} use /apply when ready\n\n`);
           return null;
         }
-        const result = await applyPendingAction(next, config, tools, prompt);
+        const result = await applyPendingAction(next, config, tools, prompt, orchestrator.writeMutex);
         if (!result.ok) {
           // Apply failed: recurse so the agent can adapt with the error in context.
           const nextReport = await resumeOriginalTask(
@@ -1039,6 +1054,28 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         },
       };
 
+  // v0.2026.2: keep human questions bounded. At most a few options, a fixed
+  // deadline, and a safe default on blank/timeout or in unattended runs.
+  askUserImpl = async (question, options) => {
+    const settings = config.features.intervention;
+    if (unattended || !settings.enabled || options.length === 0) {
+      return settings.defaultAnswer;
+    }
+    const listed = options
+      .slice(0, settings.maxOptions)
+      .map((option, index) => `${index + 1}) ${option}`)
+      .join('\n');
+    const label = `${paint(`ask › ${question}`, 'bold', 'yellow')}\n${listed}\n${paint(`Enter = ${settings.defaultAnswer}`, 'dim')}\n> `;
+    const raw = await withTimeout(prompt.read(label), settings.timeoutMs, '');
+    const answer = raw.trim();
+    if (!answer) return settings.defaultAnswer;
+    const index = Number(answer);
+    if (Number.isInteger(index) && index >= 1 && index <= options.length) {
+      return options[index - 1] ?? answer;
+    }
+    return answer;
+  };
+
   try {
     for (;;) {
       let input = (await prompt.read(paint('you › ', 'bold', 'magenta'))).trim();
@@ -1060,6 +1097,8 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
               `${paint('/apply', 'bold', 'cyan')}              apply the pending action`,
               `${paint('/apply status', 'bold', 'cyan')}      inspect the pending action`,
               `${paint('/apply cancel', 'bold', 'cyan')}      discard the pending action`,
+              `${paint('/learn', 'bold', 'cyan')}              show local learning entries`,
+              `${paint('/learn reset', 'bold', 'cyan')}       forget everything learned on this device`,
               `${paint('/history', 'bold', 'cyan')}             show task outcomes (success/failed/pending + reasons)`,
               `${paint('/history clear', 'bold', 'cyan')}       clear the task history`,
               `${paint('/view <name>', 'bold', 'cyan')}         switch page: ${VIEW_ORDER.join(' / ')}`,
@@ -1205,7 +1244,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         }
 
         const pending = pendingApproval;
-        const result = await applyPendingAction(pending, config, tools, prompt);
+        const result = await applyPendingAction(pending, config, tools, prompt, orchestrator.writeMutex);
         if (result.ok) {
           markApplied(pending);
           pendingApproval = null;
@@ -1266,6 +1305,30 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
 
       if (input === '/next' || input === '/prev') {
         activeTui?.cycleView(input === '/next' ? 1 : -1);
+        continue;
+      }
+
+      if (input === '/learn' || input.startsWith('/learn ')) {
+        const sub = input.slice('/learn'.length).trim().toLowerCase();
+        const store = new LearningStore(config.features.learning);
+        store.load();
+        if (sub === 'reset' || sub === '--reset') {
+          store.reset();
+          writeOut(`${paint('OK', 'bold', 'brightGreen')} local learning reset\n\n`);
+        } else {
+          writeOut(
+            `${box(
+              'LOCAL LEARNING',
+              [
+                `Enabled: ${config.features.learning.enabled ? 'yes' : 'no'}`,
+                `Entries: ${store.size}`,
+                '',
+                store.context(1200) || 'No learned entries yet.',
+              ],
+              { tone: 'cyan' },
+            )}\n\n`,
+          );
+        }
         continue;
       }
 
@@ -1412,7 +1475,7 @@ async function repl(configPath: string, logger: Logger): Promise<void> {
         activeTui?.resolveApproval();
 
         if (answer === 'y' || answer === 'yes' || answer === 'a' || answer === 'auto') {
-          const result = await applyPendingAction(pending, config, tools, prompt);
+          const result = await applyPendingAction(pending, config, tools, prompt, orchestrator.writeMutex);
           if (result.ok) {
             markApplied(pending);
             pendingApproval = null;
@@ -1529,6 +1592,7 @@ function printStartHelp(): void {
         `${paint('tapplack start', 'bold', 'cyan')}                  interactive session`,
         `${paint('tapplack start <task...>', 'bold', 'cyan')}        one-shot task`,
         `${paint('tapplack start --force <task...>', 'bold', 'cyan')}  bypass the intent gate`,
+        `${paint('tapplack start --unattended <task...>', 'bold', 'cyan')}  never wait for human input`,
         `${paint('tapplack start --status', 'bold', 'cyan')}         print provider routing`,
         '',
         ...keyValueLines('workspace', loadCompanyConfig().runtime.workspaceDir, width, 9),

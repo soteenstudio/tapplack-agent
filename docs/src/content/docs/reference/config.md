@@ -30,7 +30,8 @@ silently replaced.
   "providers": {},
   "agents": {},
   "skills": {},
-  "workflowOrder": ["ceo", "cto", "senior_engineer", "qa_reviewer"]
+  "workflowOrder": ["ceo", "cto", "senior_engineer", "qa_reviewer"],
+  "features": {}
 }
 ```
 
@@ -47,6 +48,7 @@ silently replaced.
 | `agents` | object | see below | Agent definitions. |
 | `skills` | object | `{}` | Declared skills. |
 | `workflowOrder` | agent id[] | `["ceo","cto","senior_engineer","qa_reviewer"]` | Multi-mode order. |
+| `features` | object | see below | v0.2026.2 learning, skills, delegation and intervention settings. |
 
 ## `company`
 
@@ -77,6 +79,38 @@ These appear in prompts and reports.
 
 Paths support `~` and are resolved to absolute paths. Relative paths are resolved from where the CLI
 is launched.
+
+## `features`
+
+All fields are optional. A missing field uses the default below.
+
+| Path | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `learning.enabled` | boolean | `true` | Keep time-weighted notes on this device. |
+| `learning.maxEntries` | number | `40` | Maximum remembered entries. |
+| `learning.maxAgeDays` | number | `30` | Drop entries older than this. |
+| `learning.contextChars` | number | `2000` | Character budget injected into a run. |
+| `learning.path` | string | `~/.tapplack/learning.json` | Store location. |
+| `skillCreation.enabled` | boolean | `false` | Let an agent write a new skill. |
+| `skillCreation.verify` | boolean | `true` | Re-read and parse a skill after writing. |
+| `skillCreation.dedupe` | boolean | `true` | Refuse duplicate skill content. |
+| `delegation.enabled` | boolean | `false` | Let a manager call subagents. |
+| `delegation.maxDepth` | number | `1` | Child depth; `1` forbids grandchildren. |
+| `delegation.maxCalls` | number | `4` | Subagent calls per run. |
+| `delegation.skipSimple` | boolean | `true` | Skip delegation for chat, meta, question and vague input. |
+| `intervention.enabled` | boolean | `true` | Allow a bounded question during a run. |
+| `intervention.maxQuestions` | number | `2` | Questions per run. |
+| `intervention.maxOptions` | number | `4` | Options shown per question (max 6). |
+| `intervention.timeoutMs` | number | `7000` | Deadline before the default answer is used. |
+| `intervention.defaultAnswer` | string | `"Continue with the safest default."` | Answer on timeout or blank input. |
+| `independentVerification` | boolean | `true` | Prefer review by a different role than the producer. |
+
+Set any field with a dotted key, for example:
+
+```bash
+tapplack config set features.delegation.enabled true
+tapplack config set features.learning.maxAgeDays 14
+```
 
 ## `providers`
 

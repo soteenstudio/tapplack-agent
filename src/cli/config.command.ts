@@ -935,6 +935,38 @@ function normalizeKey(rawKey: string): string {
 function coerceValue(key: string, raw: string): unknown {
   const value = raw.trim();
 
+  // v0.2026.2 feature settings use dotted paths such as
+  // `features.delegation.enabled`. Coerce by leaf name.
+  if (key.startsWith('features.')) {
+    const leaf = key.split('.').pop() ?? '';
+    if (
+      ['enabled', 'verify', 'dedupe', 'skipSimple', 'independentVerification'].includes(leaf)
+    ) {
+      if (value === 'true') return true;
+      if (value === 'false') return false;
+      throw new Error(`${key} must be true | false`);
+    }
+    if (
+      [
+        'maxEntries',
+        'maxAgeDays',
+        'contextChars',
+        'maxDepth',
+        'maxCalls',
+        'maxQuestions',
+        'maxOptions',
+        'timeoutMs',
+      ].includes(leaf)
+    ) {
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < 0) {
+        throw new Error(`${key} must be a non-negative integer`);
+      }
+      return number;
+    }
+    if (leaf === 'defaultAnswer' || leaf === 'path') return value;
+  }
+
   if (key === 'defaultProvider') {
     if (!isProviderId(value)) throw new Error(`Unknown provider "${value}"`);
     return value;

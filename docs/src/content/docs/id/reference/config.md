@@ -30,7 +30,8 @@ dilaporkan, tidak pernah diganti diam-diam.
   "providers": {},
   "agents": {},
   "skills": {},
-  "workflowOrder": ["ceo", "cto", "senior_engineer", "qa_reviewer"]
+  "workflowOrder": ["ceo", "cto", "senior_engineer", "qa_reviewer"],
+  "features": {}
 }
 ```
 
@@ -47,6 +48,7 @@ dilaporkan, tidak pernah diganti diam-diam.
 | `agents` | object | lihat di bawah | Definisi agen. |
 | `skills` | object | `{}` | Skill yang dideklarasikan. |
 | `workflowOrder` | agent id[] | `["ceo","cto","senior_engineer","qa_reviewer"]` | Urutan mode multi. |
+| `features` | object | lihat di bawah | Pengaturan pembelajaran, skill, delegasi, dan intervensi v0.2026.2. |
 
 ## `company`
 
@@ -77,6 +79,38 @@ Nilai-nilai ini muncul di prompt dan laporan.
 
 Path mendukung `~` dan diselesaikan menjadi path absolut. Path relatif diselesaikan dari lokasi CLI
 dijalankan.
+
+## `features`
+
+Semua bidang opsional. Bidang yang tidak diisi memakai default di bawah ini.
+
+| Path | Tipe | Default | Makna |
+| --- | --- | --- | --- |
+| `learning.enabled` | boolean | `true` | Simpan catatan berbobot waktu di perangkat ini. |
+| `learning.maxEntries` | number | `40` | Jumlah maksimum entri yang diingat. |
+| `learning.maxAgeDays` | number | `30` | Buang entri yang lebih tua dari ini. |
+| `learning.contextChars` | number | `2000` | Anggaran karakter yang disuntikkan ke dalam run. |
+| `learning.path` | string | `~/.tapplack/learning.json` | Lokasi penyimpanan. |
+| `skillCreation.enabled` | boolean | `false` | Izinkan agen menulis skill baru. |
+| `skillCreation.verify` | boolean | `true` | Baca ulang dan parse skill setelah ditulis. |
+| `skillCreation.dedupe` | boolean | `true` | Tolak skill yang isinya sama. |
+| `delegation.enabled` | boolean | `false` | Izinkan agen memanggil subagen. |
+| `delegation.maxDepth` | number | `1` | Kedalaman anak; `1` melarang cucu. |
+| `delegation.maxCalls` | number | `4` | Panggilan subagen per run. |
+| `delegation.skipSimple` | boolean | `true` | Lewati delegasi untuk chat, meta, pertanyaan, dan input samar. |
+| `intervention.enabled` | boolean | `true` | Izinkan pertanyaan terbatas saat run. |
+| `intervention.maxQuestions` | number | `2` | Pertanyaan per run. |
+| `intervention.maxOptions` | number | `4` | Opsi per pertanyaan (maksimal 6). |
+| `intervention.timeoutMs` | number | `7000` | Batas waktu sebelum jawaban default dipakai. |
+| `intervention.defaultAnswer` | string | `"Continue with the safest default."` | Jawaban saat timeout atau input kosong. |
+| `independentVerification` | boolean | `true` | Utamakan tinjauan oleh agen lain daripada pembuatnya. |
+
+Atur dengan kunci bertitik, misalnya:
+
+```bash
+tapplack config set features.delegation.enabled true
+tapplack config set features.learning.maxAgeDays 14
+```
 
 ## `providers`
 

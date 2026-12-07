@@ -93,6 +93,14 @@ export interface AgentRunRecord {
   appliedActions: { tool: string; args: Record<string, unknown> }[];
   /** Path to a temp file containing the full error log, if the run failed. */
   errorLogPath?: string;
+  /** v0.2026.2: subagent calls made from this invocation. */
+  subagentCalls?: number;
+  /** v0.2026.2: skill ids created during this invocation. */
+  skillsCreated?: string[];
+  /** v0.2026.2: bounded questions asked during this invocation. */
+  interventions?: number;
+  /** v0.2026.2: whether the outcome was independently reviewed. */
+  verified?: boolean;
 }
 
 export interface AgentDeps {
@@ -107,6 +115,15 @@ export interface AgentDeps {
   onToolOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
   /** Directory where error log files are written. */
   errorLogsDir?: string;
+  /** v0.2026.2 tools injected by the orchestrator (delegate, ask_user, create_skill). */
+  extraTools?: Tool[];
+  /** v0.2026.2 depth/budget/mutex/ask hooks handed to those tools. */
+  featureContext?: {
+    depth?: number;
+    callBudget?: number;
+    writeMutex?: ToolContext['writeMutex'];
+    askUser?: ToolContext['askUser'];
+  };
 }
 
 const MAX_CONTEXT_CHARS = 24_000;
@@ -137,6 +154,7 @@ export class Agent {
 
     const skillSetup = this.prepareSkills();
     this.tools.push(...skillSetup.extraTools);
+    this.tools.push(...(deps.extraTools ?? []));
     this.skillSection = skillSetup.section;
     this.systemPrompt = this.buildSystemPrompt();
 
@@ -414,6 +432,7 @@ export class Agent {
           }
         : {}),
       ...(this.deps.onToolOutput ? { onOutput: this.deps.onToolOutput } : {}),
+      ...(this.deps.featureContext ?? {}),
     };
 
     const blocks: ConversationMessage['content'] = [];

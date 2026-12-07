@@ -49,6 +49,11 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { command: '/next', description: 'next TUI page' },
   { command: '/prev', description: 'previous TUI page' },
   {
+    command: '/learn',
+    description: 'show or reset local learning on this device',
+    subcommands: ['reset'],
+  },
+  {
     command: '/history',
     description: 'show task outcomes (success/failed/pending + reasons)',
     subcommands: ['clear'],

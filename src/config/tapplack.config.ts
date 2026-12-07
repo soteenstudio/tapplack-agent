@@ -28,6 +28,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type {
   AgentMode,
+  FeatureSettings,
   ProviderId,
   RoleId,
   RuntimeConfig,
@@ -135,6 +136,9 @@ export interface TapplackSkillSettings {
   enabled?: boolean;
 }
 
+/** Normalized feature settings. The JSON accepts a partial object. */
+export type TapplackFeatureSettings = FeatureSettings;
+
 /** @deprecated use {@link TapplackAgentSettings}. */
 export type TapplackRoleSettings = TapplackAgentSettings;
 
@@ -160,6 +164,8 @@ export interface TapplackGlobalConfig {
   skills: Record<string, TapplackSkillSettings>;
   /** Order of the multi-agent pipeline. */
   workflowOrder: RoleId[];
+  /** v0.2026.2 capabilities. */
+  features: TapplackFeatureSettings;
 }
 
 export interface LoadedTapplackConfig {
@@ -341,6 +347,33 @@ export function createDefaultConfig(): TapplackGlobalConfig {
     },
     skills: {},
     workflowOrder: [...DEFAULT_WORKFLOW_ORDER],
+    features: {
+      learning: {
+        enabled: true,
+        maxEntries: 40,
+        maxAgeDays: 30,
+        contextChars: 2_000,
+      },
+      skillCreation: {
+        enabled: false,
+        verify: true,
+        dedupe: true,
+      },
+      delegation: {
+        enabled: false,
+        maxDepth: 1,
+        maxCalls: 4,
+        skipSimple: true,
+      },
+      intervention: {
+        enabled: true,
+        maxQuestions: 2,
+        maxOptions: 4,
+        timeoutMs: 7_000,
+        defaultAnswer: 'Continue with the safest default.',
+      },
+      independentVerification: true,
+    },
   };
 }
 
@@ -628,6 +661,71 @@ function normalizeConfig(raw: unknown): TapplackGlobalConfig {
           ? defaults.finalAgent
           : null;
 
+  const featureInput = isRecord(root['features']) ? root['features'] : {};
+  const df = defaults.features ?? {};
+  const learningIn = isRecord(featureInput['learning']) ? featureInput['learning'] : {};
+  const creationIn = isRecord(featureInput['skillCreation']) ? featureInput['skillCreation'] : {};
+  const delegationIn = isRecord(featureInput['delegation']) ? featureInput['delegation'] : {};
+  const interventionIn = isRecord(featureInput['intervention']) ? featureInput['intervention'] : {};
+  const features: TapplackFeatureSettings = {
+    learning: {
+      enabled: boolOr(learningIn['enabled'], df.learning?.enabled ?? true),
+      maxEntries: Math.max(
+        1,
+        Math.round(nonNegativeNumber(learningIn['maxEntries'], df.learning?.maxEntries ?? 40)),
+      ),
+      maxAgeDays: Math.max(
+        1,
+        Math.round(nonNegativeNumber(learningIn['maxAgeDays'], df.learning?.maxAgeDays ?? 30)),
+      ),
+      contextChars: Math.max(
+        0,
+        Math.round(nonNegativeNumber(learningIn['contextChars'], df.learning?.contextChars ?? 2000)),
+      ),
+      path:
+        typeof learningIn['path'] === 'string' && learningIn['path'].trim()
+          ? learningIn['path'].trim()
+          : undefined,
+    },
+    skillCreation: {
+      enabled: boolOr(creationIn['enabled'], df.skillCreation?.enabled ?? false),
+      verify: boolOr(creationIn['verify'], df.skillCreation?.verify ?? true),
+      dedupe: boolOr(creationIn['dedupe'], df.skillCreation?.dedupe ?? true),
+    },
+    delegation: {
+      enabled: boolOr(delegationIn['enabled'], df.delegation?.enabled ?? false),
+      maxDepth: Math.max(
+        0,
+        Math.min(3, Math.round(nonNegativeNumber(delegationIn['maxDepth'], df.delegation?.maxDepth ?? 1))),
+      ),
+      maxCalls: Math.max(
+        1,
+        Math.round(nonNegativeNumber(delegationIn['maxCalls'], df.delegation?.maxCalls ?? 4)),
+      ),
+      skipSimple: boolOr(delegationIn['skipSimple'], df.delegation?.skipSimple ?? true),
+    },
+    intervention: {
+      enabled: boolOr(interventionIn['enabled'], df.intervention?.enabled ?? true),
+      maxQuestions: Math.max(
+        0,
+        Math.round(nonNegativeNumber(interventionIn['maxQuestions'], df.intervention?.maxQuestions ?? 2)),
+      ),
+      maxOptions: Math.max(
+        2,
+        Math.min(6, Math.round(nonNegativeNumber(interventionIn['maxOptions'], df.intervention?.maxOptions ?? 4))),
+      ),
+      timeoutMs: Math.max(
+        0,
+        Math.round(nonNegativeNumber(interventionIn['timeoutMs'], df.intervention?.timeoutMs ?? 7000)),
+      ),
+      defaultAnswer: stringOr(interventionIn['defaultAnswer'], df.intervention?.defaultAnswer ?? ''),
+    },
+    independentVerification: boolOr(
+      featureInput['independentVerification'],
+      df.independentVerification ?? true,
+    ),
+  };
+
   return {
     version:
       typeof root['version'] === 'number' && Number.isFinite(root['version'])
@@ -669,6 +767,7 @@ function normalizeConfig(raw: unknown): TapplackGlobalConfig {
     agents: normalizedAgents,
     skills: normalizedSkills,
     workflowOrder,
+    features,
   };
 }
 
@@ -778,8 +877,16 @@ function stringOr(value: unknown, fallback: string): string {
   return typeof value === 'string' ? value : fallback;
 }
 
+function boolOr(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
 function positiveNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function nonNegativeNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 /* -------------------------------------------------------------------------- */

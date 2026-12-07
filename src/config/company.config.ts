@@ -403,6 +403,7 @@ export function loadCompanyConfig(): CompanyConfig {
     skills,
     roles,
     workflowOrder,
+    features: global.features,
     runtime,
   };
 }

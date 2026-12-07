@@ -19,6 +19,10 @@ import { resolveBinary, summarizePath, quoteCmdToken, buildWindowsScriptCommand,
 import { Agent } from '../src/core/agent.js';
 import { Orchestrator, parseCeoPlan, extractSection } from '../src/core/orchestrator.js';
 import { classifyIntent } from '../src/core/intent.js';
+import { LearningStore } from '../src/core/learning.js';
+import { createDelegateTool, WriteMutex } from '../src/core/delegation.js';
+import { createAskUserTool, withTimeout } from '../src/core/intervention.js';
+import { createSkill } from '../src/skills/create.js';
 import { renderRunSummary, renderTaskReceipt } from '../src/cli/report.js';
 import { setAgentSkillMode } from '../src/cli/skills.command.js';
 import { loadCompanyConfig } from '../src/config/company.config.js';
@@ -1674,6 +1678,114 @@ async function main(): Promise<void> {
     earlyReport.stages.map((stage) => stage.role).join(','),
   );
   check('stopped run keeps the answer', earlyReport.finalReport.includes('closure'), earlyReport.finalReport.slice(0, 80));
+
+  process.stdout.write('\nV0.2026.2 FEATURES: learning, skills, delegation, intervention\n');
+  {
+    const featureRoot = await mkdtemp(join(tmpdir(), 'tapplack-features-'));
+    const learningPath = join(featureRoot, 'learning.json');
+    let clock = 1_700_000_000_000;
+    const learning = new LearningStore(
+      {
+        enabled: true,
+        maxEntries: 3,
+        maxAgeDays: 1,
+        contextChars: 500,
+        path: learningPath,
+      },
+      learningPath,
+      () => clock,
+    );
+    learning.load();
+    learning.observe('validate JSON files', 'wrote a parser', 'assistant');
+    learning.observe('validate JSON files', 'wrote a parser', 'assistant');
+    check('learning deduplicates and strengthens an observation', learning.size === 1, String(learning.size));
+    check('learning context includes the remembered task', learning.context().includes('validate JSON files'));
+    const original = learning.weightOf(learning['entries'][0]!);
+    clock += 2 * 86_400_000;
+    learning.prune();
+    check('learning decays and prunes stale entries', learning.size === 0, `weight was ${original}`);
+    learning.observe('add lint rules', 'updated config', 'assistant');
+    learning.reset();
+    check('learning reset forgets everything', learning.size === 0);
+    learning.save();
+
+    const skillsDir = join(featureRoot, 'skills');
+    const registry = {};
+    const skillSettings = { enabled: true, verify: true, dedupe: true };
+    const draft = {
+      name: 'Check JSON',
+      description: 'Validate JSON files before committing them.',
+      instructions: 'Read the file, parse it as JSON, and report the first syntax error with a line number.',
+    };
+    const first = createSkill(draft, registry, skillsDir, skillSettings);
+    check('autonomous skill is created and verified', first.ok && Boolean(first.id), first.message);
+    const second = createSkill(draft, registry, skillsDir, skillSettings);
+    check('duplicate skill is rejected', !second.ok, second.message);
+    const disabled = createSkill(draft, registry, skillsDir, { ...skillSettings, enabled: false });
+    check('skill creation respects the opt-in flag', !disabled.ok, disabled.message);
+
+    const order: string[] = [];
+    const mutex = new WriteMutex();
+    await Promise.all([
+      mutex.run(async () => { await new Promise((r) => setTimeout(r, 2)); order.push('a'); }),
+      mutex.run(async () => { order.push('b'); }),
+    ]);
+    check('write mutex serializes concurrent writers', order.join(',') === 'a,b', order.join(','));
+
+    let calls = 0;
+    const delegate = createDelegateTool({
+      settings: { enabled: true, maxDepth: 1, maxCalls: 1, skipSimple: false },
+      handler: async (request) => ({ ok: true, text: `handled ${request.agentId}` }),
+      takeCall: () => (calls < 1 ? ((calls += 1), true) : false),
+    });
+    const baseCtx = makeCtx(workspace);
+    const firstCall = await delegate.execute(
+      { toolCallId: 'd1', agentId: 'researcher', task: 'check docs' },
+      { ...baseCtx, depth: 0 },
+    );
+    check('delegate runs within depth and call budget', firstCall.ok && firstCall.content.includes('researcher'));
+    const deepCall = await delegate.execute(
+      { toolCallId: 'd2', agentId: 'qa_reviewer', task: 'review' },
+      { ...baseCtx, depth: 1 },
+    );
+    check('delegate refuses when depth limit is reached', !deepCall.ok, deepCall.content);
+    const extraCall = await delegate.execute(
+      { toolCallId: 'd3', agentId: 'qa_reviewer', task: 'review' },
+      { ...baseCtx, depth: 0 },
+    );
+    check('delegate refuses when call budget is exhausted', !extraCall.ok, extraCall.content);
+
+    let asked = 0;
+    const askUser = createAskUserTool({
+      settings: {
+        enabled: true,
+        maxQuestions: 1,
+        maxOptions: 4,
+        timeoutMs: 0,
+        defaultAnswer: 'continue safely',
+      },
+      ask: async () => '',
+      takeQuestion: () => (asked < 1 ? ((asked += 1), true) : false),
+    });
+    const answer = await askUser.execute(
+      { toolCallId: 'q1', question: 'Which path?', options: ['a', 'b'] },
+      baseCtx,
+    );
+    check('bounded question falls back to the safe default', answer.content.includes('continue safely'));
+    const secondQuestion = await askUser.execute(
+      { toolCallId: 'q2', question: 'Again?', options: ['a', 'b'] },
+      baseCtx,
+    );
+    check('bounded question respects the question budget', !secondQuestion.ok, secondQuestion.content);
+    const timedOut = await withTimeout(
+      new Promise<string>(() => undefined),
+      10,
+      'default',
+    );
+    check('bounded wait resolves with a default instead of hanging', timedOut === 'default');
+
+    await rm(featureRoot, { recursive: true, force: true });
+  }
 
   for (const key of overrideKeys) {
     const value = previousEnv[key];
